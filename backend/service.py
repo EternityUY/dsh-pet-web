@@ -109,7 +109,10 @@ class PetService:
                     self.config.memes.enabled and self.config.memes.chat_enabled
                 )
                 messages = prompts.build_history_messages(
-                    history, now, include_meme=memes_allowed
+                    history,
+                    now,
+                    include_meme=memes_allowed,
+                    allowed_memes=set(self.memes.names) if memes_allowed else None,
                 )
                 names = (
                     animations.chat_action_names()
@@ -281,14 +284,17 @@ class PetService:
         }
 
     def memes_payload(self) -> dict[str, Any]:
-        """Browser catalog: names/URLs/emotions for rendering old and new memes."""
+        """Browser catalog: active modules, full library and pack metadata."""
 
         return {
             "enabled": self.config.memes.enabled,
             "chat_enabled": self.config.memes.chat_enabled,
             "whisper_enabled": self.config.memes.whisper_enabled,
             "emotion_trigger_enabled": self.config.memes.emotion_trigger_enabled,
+            "active_packs": list(self.memes.active_packs),
+            "packs": self.memes.pack_list(),
             "memes": self.memes.public_list(),
+            "library": self.memes.public_list(all_entries=True),
         }
 
     def available_formats(self) -> list[str]:

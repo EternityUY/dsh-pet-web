@@ -1,4 +1,4 @@
-# dsh-pet-web 交接说明（v0.3.0）
+# dsh-pet-web 交接说明（v0.4.0）
 
 ## 0. 一句话
 
@@ -19,7 +19,7 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
   ```
 - 服务可能已经在后台运行。**先 `GET /api/health` 检查**；如果 8765 已被占用，不要重复起第二个实例，先确认是不是它。
-- 本次交接时后台服务是 PID 14144（可能已变），版本 `0.3.0`；日志在 `C:\Users\uygm2\Project\Ai\.tmp\petweb-logs\`。
+- 本次交接时后台服务是 PID 33888（可能已变），版本 `0.4.0`；日志在 `C:\Users\uygm2\Project\Ai\.tmp\petweb-logs\`（`server.out.log` / `server.err.log`，UTF-8）。
 - Windows 防火墙已给 `Anaconda3\python.exe` 放行 Public 入站；不要随意改防火墙。
 
 ## 2. 技术栈与结构
@@ -33,7 +33,7 @@
 - 关键文件：
   - `app.py`：FastAPI 入口、lifespan、所有 API、静态挂载、启动横幅
   - `backend/config.py`：`config.json` + `.env`
-  - `backend/memes.py`：表情清单、情绪关键词筛选、随机选图
+  - `backend/memes.py`：表情模块加载、启停、情绪关键词筛选、随机选图
   - `backend/service.py`：聊天锁、记忆、碎碎念调度、多端共享状态、表情触发
   - `backend/llm.py`：DeepSeek OpenAI 兼容客户端
   - `backend/tts.py`：Edge TTS 缓存、重试、备用音色
@@ -41,9 +41,9 @@
   - `backend/db.py`：SQLite，消息（含 `meme` 列）和 `chat_clear_seq`
   - `web/index.html` / `web/style.css` / `web/app.js`：双 video、气泡/聊天表情、灯箱
   - `models/sensevoice/`：`tokens.txt` + `LICENSE`；`model.int8.onnx`（约 228 MB）不随 Git 提交
-  - `assets/`：约 206 MB，动画/音效/字体/logo；`assets/memes/` 下是 27 张表情和 `memes.json`
+  - `assets/`：约 206 MB，动画/音效/字体/logo；`assets/memes/packs/` 下按模块放表情和 `pack.json`
   - `data/pet.db`：聊天记录；`data/tts_cache/`：TTS 缓存
-- 前端静态资源查询串当前是 `?v=0.3.0`。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
+- 前端静态资源查询串当前是 `?v=0.4.0`。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
 
 ## 3. 已实现功能
 
@@ -56,15 +56,17 @@
 - 多设备同步：一台发消息，其他设备同步气泡和聊天记录
 - 清空聊天记录会通过 `chat_clear_seq` 同步到其他设备
 - 手机/平板响应式布局、PWA manifest、图标
-- **表情包（v0.3.0）**：
-  - 27 张原版 PNG 在 `assets/memes/`，清单 `assets/memes/memes.json` 条目字段为 `name/file/desc/emotions/weight`；也兼容 dsh-pet 的 `名称 -> 描述` 映射
-  - 清单顶层 `emotion_keywords` 可追加新情绪关键词（示例预置了「害羞」），不用改代码；内置词在 `backend/memes.py` 的 `EMOTION_KEYWORDS`
+- **表情包（v0.4.0，模块化）**：
+  - 模块目录：`assets/memes/packs/<模块>/`，每个模块有 `pack.json` 和图片；仓库自带 `maid`（27 张原版），本地另有 `murasame`（11 张，已由 `.git/info/exclude` 排除，不提交）
+  - `config.json` 的 `memes.packs` 控制启用哪些模块：`["maid"]` / `["murasame"]` / `["maid","murasame"]` / `["*"]` / `[]`；改完重启。当前配置是 `["maid","murasame"]` 混用，`max_candidates=40`，两包 38 张都会进候选
+  - 加载器：`MemePool` 只把启用模块的条目注入聊天/碎碎念/情绪兜底；`GET /api/memes` 同时返回 `memes`（启用）、`library`（全部图片，前端渲染旧消息）、`packs`（模块元数据）
+  - 清单条目字段仍为 `name/file/desc/emotions/weight`；模块顶层 `emotion_keywords` 可追加新情绪关键词（示例预置了「害羞」），只有模块启用时生效；内置词在 `backend/memes.py` 的 `EMOTION_KEYWORDS`
   - 聊天：`service.chat` 只把当前候选（最多 `max_candidates` 张）附在 prompt 后面；模型用回复末尾 `[图:名称]` 选图，`prompts.extract_chat_meme` 剥离并校验名称，取不到合法名称就不配图
-  - 历史回放：assistant 的 `[图:名称]` 会写回历史供模型参考；关闭聊天表情时不回放
-  - 情绪兜底：模型没选时，`_maybe_auto_meme` 用本地 `EMOTION_KEYWORDS` 命中 + 概率/冷却补图，不额外调模型
-  - 碎碎念：随机挑一张，把图片 `desc` 注入 prompt，再存 `meme`
+  - 历史回放：assistant 的 `[图:名称]` 会写回历史供模型参考；已禁用模块的旧图不再注入 prompt，但前端仍能显示
+  - 情绪兜底：模型没选时，`_maybe_auto_meme` 用当前启用模块的关键词命中 + 概率/冷却补图，不额外调模型
+  - 碎碎念：从当前启用模块随机挑一张，把图片 `desc` 注入 prompt，再存 `meme`
   - DB：`messages.meme TEXT`，启动时用 `PRAGMA table_info` 检测后 `ALTER TABLE`，幂等迁移旧库
-  - 前端：`GET /api/memes` → `state.memeIndex`；头顶气泡 `.bubble-meme`、聊天 `.msg-meme`、灯箱 `#memeViewer`
+  - 前端：`GET /api/memes` → `state.memeIndex`（取 `library`）；头顶气泡 `.bubble-meme`、聊天 `.msg-meme`、灯箱 `#memeViewer`
   - 开关在 `config.json` 的 `memes` 段，可独立关闭聊天/碎碎念/情绪兜底，并调概率、冷却、候选数
 - **SenseVoice 语音输入**：
   - 电脑 `127.0.0.1`：直接 `getUserMedia` + MediaRecorder，录音结束自动识别并发送
@@ -99,8 +101,9 @@
 - `asr.max_seconds`：默认 30
 - `pet.whisper_interval_sec`：默认 300
 - `memes.enabled`：表情包总开关
+- `memes.packs`：启用哪些表情模块；当前为 `["maid","murasame"]`（仓库示例/默认是 `["maid"]`），`["*"]` 全部，`[]` 一个都不用
 - `memes.chat_enabled` / `memes.whisper_enabled` / `memes.emotion_trigger_enabled`：聊天选图、碎碎念配图、情绪兜底，互相独立
-- `memes.emotion_trigger_chance`：默认 0.4；`memes.cooldown_sec`：默认 15；`memes.max_candidates`：默认 30
+- `memes.emotion_trigger_chance`：默认 0.4；`memes.cooldown_sec`：默认 15；`memes.max_candidates`：默认 30，当前混用两包 38 张时调成 40
 
 `.env`：
 
@@ -122,7 +125,8 @@
 - `/api/health`、`/api/bootstrap`、`/api/animations`、`/api/state`、`/api/messages`、`/api/tts`、`/api/asr` 200
 - DeepSeek 真实聊天、动作标记、SQLite 记录
 - 自动碎碎念调度（临时 DB 测试）
-- 表情包单元测试：27 条清单、情绪候选筛选、`[图:名称]` 解析/未知名称剔除、旧库加列迁移；假 LLM 验证聊天显式选图、情绪兜底、碎碎念配图
+- 表情包模块测试：maid 27 张 / murasame 11 张 / 双模块 38 张，`memes.packs` 启停、模块关键词合并、`library` 图片 URL、历史回放过滤；情绪候选筛选、`[图:名称]` 解析/未知名称剔除、旧库加列迁移；假 LLM 验证聊天显式选图、情绪兜底、碎碎念配图
+- 模块化后重启验证：默认 `["maid"]` 时 health 27、library 38；随后按用户要求切到 `["maid","murasame"]` 并重启，当前 health 38、`active_packs=["maid","murasame"]`、`max_candidates=40`，38 张全进候选；maid/murasame 图片 URL 均 200；Headless Edge 此前加载无 console error
 - 真实 DeepSeek 聊天 `我今天好累啊，压力好大，呜呜` → 返回 `[图:压力一只大肥鱼]`，存储和界面显示正确
 - 桌面/手机尺寸 Playwright：启动、待机视频、点击、拖拽、聊天、气泡，无 console error
 - 表情 UI 回归：真实碎碎念带图，头顶气泡图片可加载且不超出视口；聊天消息图片可加载；点击打开灯箱、Esc 关闭；测试聊天已清空
@@ -134,7 +138,7 @@
 
 测试注意：
 
-- 测试产生的聊天记录用 `POST /api/clear` 清掉；当前交接时 DB 是 0 条聊天，只剩 1 条历史 whisper（id 12，无 `meme`）
+- 测试产生的聊天记录要清掉，但当前 DB 已有用户/历史对话和碎碎念，**不要整体清空**；清理前先确认并备份，避免误删用户数据
 - 临时 Playwright 脚本和截图不要留在项目根目录
 - 真实 DeepSeek 请求会消耗额度，别反复狂测
 - 测试 ASR 可用：
@@ -147,7 +151,7 @@
 - ASR 是“录一段再识别”，不是实时流式/VAD 打断；30 秒上限，CPU 识别。
 - 多标签页同时打开时，自动朗读可能各念一遍；暂未做“只让一个标签页出声”的选举。
 - 自动碎碎念依赖至少一个页面在轮询；所有页面关闭就不会自己说话。
-- 没有设置面板；表情包靠编辑 `assets/memes/memes.json` 管理，改完要重启。余额/睡觉/壁纸等 dsh-pet 扩展也还没有。
+- 没有设置面板；表情包靠编辑 `config.json` 的 `memes.packs` 选模块、编辑 `assets/memes/packs/<模块>/pack.json` 管理图片，改完要重启。余额/睡觉/壁纸等 dsh-pet 扩展也还没有。
 - 头顶气泡只在聊天/碎碎念/手动触发时出现 15–20 秒，不是常驻；刷新页面不会重放上一句（与 dsh-pet 首拉不重放的约定一致）。
 - 素材来自 dsh-pet：**禁止商用**，公开二创须署名；SenseVoice 模型遵循上游 FunASR/SenseVoice 许可。详见 `ASSETS-NOTICE.md`。
 - 不要删除 `assets/`、`models/`、`data/pet.db`，除非用户明确要求。

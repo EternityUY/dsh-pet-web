@@ -37,6 +37,7 @@ class PetConfig(BaseModel):
 
 class MemesConfig(BaseModel):
     enabled: bool = True
+    packs: list[str] = Field(default_factory=lambda: ["maid"])
     chat_enabled: bool = True
     whisper_enabled: bool = True
     max_candidates: int = Field(30, ge=1, le=200)

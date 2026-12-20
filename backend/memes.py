@@ -1,9 +1,14 @@
-"""Data-driven meme pack for chat replies and whispers.
+"""Data-driven, modular meme packs for chat replies and whispers.
 
-The images live under ``assets/memes`` and their metadata lives in
-``assets/memes/memes.json``.  The manifest mirrors dsh-pet's idea of naming
-memes and describing them for the model, but adds two fields that make a
-large pack manageable:
+Each module lives in ``assets/memes/packs/<id>/`` and carries its images plus a
+``pack.json`` manifest.  A pack can provide its own display metadata, optional
+``emotion_keywords`` and meme entries.  ``config.memes.packs`` selects which
+modules are active; only active-pack entries are injected into chat/whisper
+selection.  All valid packs are still exposed as a read-only library so the web
+UI can keep rendering older messages after a module is disabled.
+
+Each meme entry mirrors dsh-pet's idea of naming pictures and describing them
+for the model, plus two fields that make a large pack manageable:
 
 * ``emotions``: short emotion tags used to narrow hundreds of pictures down
   to a context-relevant candidate set before the model sees them.
@@ -91,6 +96,18 @@ class MemeEntry:
     desc: str
     emotions: tuple[str, ...]
     weight: float = 1.0
+    pack: str = ""
+
+
+@dataclass(frozen=True)
+class MemePack:
+    """A named directory of meme entries and its emotion vocabulary."""
+
+    id: str
+    name: str
+    description: str
+    entries: tuple[MemeEntry, ...]
+    keywords: dict[str, tuple[str, ...]]
 
 
 def _text(value: object) -> str:
@@ -108,8 +125,9 @@ def _iter_manifest_items(raw: object) -> Iterable[dict[str, Any]]:
     if not isinstance(raw, dict):
         return
     # Accept {"memes": [...]} / {"memes": {...}} as well as a bare mapping.
-    if "memes" in raw and isinstance(raw["memes"], (list, dict)):
-        yield from _iter_manifest_items(raw["memes"])
+    if "memes" in raw:
+        if isinstance(raw["memes"], (list, dict)):
+            yield from _iter_manifest_items(raw["memes"])
         return
     for name, value in raw.items():
         if isinstance(value, str):
@@ -121,62 +139,133 @@ def _iter_manifest_items(raw: object) -> Iterable[dict[str, Any]]:
 
 
 class MemePool:
-    """Loads and validates a meme pack, and provides selection helpers."""
+    """Loads and validates meme modules, and provides selection helpers."""
 
     def __init__(self, directory: Path, config: MemesConfig) -> None:
         self.directory = directory
         self.config = config
+        self.packs: dict[str, MemePack] = {}
+        self.active_packs: tuple[str, ...] = ()
         self.entries: list[MemeEntry] = []
-        # Built-in defaults, optionally extended by the manifest's top-level
-        # ``emotion_keywords`` mapping so new packs do not need code changes.
-        self.keywords: dict[str, tuple[str, ...]] = {
+        self._builtin_keywords: dict[str, tuple[str, ...]] = {
             tag: tuple(words) for tag, words in EMOTION_KEYWORDS.items()
         }
+        self.keywords: dict[str, tuple[str, ...]] = dict(self._builtin_keywords)
         self._load()
 
     # ----- loading -------------------------------------------------------
     def _load(self) -> None:
-        manifest = self.directory / "memes.json"
-        if not manifest.is_file():
-            log.warning("没有表情包清单：%s", manifest)
+        packs_dir = self.directory / "packs"
+        if not packs_dir.is_dir():
+            legacy = self.directory / "memes.json"
+            if legacy.is_file():
+                log.warning(
+                    "忽略旧版表情清单 %s；请迁移到 packs/<模块>/pack.json",
+                    legacy,
+                )
+            else:
+                log.warning("没有表情包模块目录：%s", packs_dir)
+            self._activate(self.config.packs)
             return
+
+        for child in sorted(packs_dir.iterdir(), key=lambda path: path.name):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            pack = self._load_pack(child)
+            if pack is not None:
+                self.packs[pack.id] = pack
+        self._activate(self.config.packs)
+
+    def _load_pack(self, directory: Path) -> MemePack | None:
+        manifest = directory / "pack.json"
+        if not manifest.is_file():
+            log.warning("表情包模块缺少 pack.json：%s", directory)
+            return None
         try:
             raw = json.loads(manifest.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError) as exc:
-            log.warning("表情包清单读取失败：%s", exc)
-            return
+            log.warning("表情包模块清单读取失败：%s", exc)
+            return None
+        if not isinstance(raw, dict):
+            log.warning("表情包模块清单不是对象：%s", manifest)
+            return None
+        if not isinstance(raw.get("memes"), (list, dict)):
+            log.warning("表情包模块清单缺少 memes 数组/映射：%s", manifest)
+            return None
 
-        self._load_emotion_keywords(raw)
-        root = self.directory.resolve()
+        pack_id = directory.name.strip()
+        manifest_id = _text(raw.get("id"))
+        if manifest_id and manifest_id != pack_id:
+            log.warning(
+                "表情包模块 id 与目录名不一致（%s != %s）：%s",
+                manifest_id,
+                pack_id,
+                manifest,
+            )
+            return None
+
+        name = _text(raw.get("name")) or pack_id
+        description = _text(raw.get("description"))
+        keywords = self._parse_emotion_keywords(raw)
+        root = directory.resolve()
         seen: set[str] = set()
+        entries: list[MemeEntry] = []
         for item in _iter_manifest_items(raw):
             if item.get("enabled") is False:
                 continue
-            name = _text(item.get("name")) or _text(item.get("id"))
+            entry_name = _text(item.get("name")) or _text(item.get("id"))
             desc = _text(item.get("desc")) or _text(item.get("description"))
-            if not name or not desc:
-                log.warning("跳过表情包：名称或描述为空（%s）", name or "?")
+            if not entry_name or not desc:
+                log.warning(
+                    "跳过表情包（模块 %s）：名称或描述为空（%s）",
+                    pack_id,
+                    entry_name or "?",
+                )
                 continue
-            if name in seen:
-                log.warning("跳过表情包：名称重复（%s）", name)
+            if entry_name in seen:
+                log.warning(
+                    "跳过表情包（模块 %s）：名称重复（%s）",
+                    pack_id,
+                    entry_name,
+                )
                 continue
 
-            rel_text = _text(item.get("file")) or (name + ".png")
+            rel_text = _text(item.get("file")) or (entry_name + ".png")
             rel = Path(rel_text)
             if rel.is_absolute() or ".." in rel.parts:
-                log.warning("跳过表情包 %s：文件路径越界（%s）", name, rel_text)
+                log.warning(
+                    "跳过表情包 %s（模块 %s）：文件路径越界（%s）",
+                    entry_name,
+                    pack_id,
+                    rel_text,
+                )
                 continue
             if rel.suffix.lower() not in IMAGE_SUFFIXES:
-                log.warning("跳过表情包 %s：不支持的图片格式（%s）", name, rel_text)
+                log.warning(
+                    "跳过表情包 %s（模块 %s）：不支持的图片格式（%s）",
+                    entry_name,
+                    pack_id,
+                    rel_text,
+                )
                 continue
-            target = (self.directory / rel).resolve()
+            target = (directory / rel).resolve()
             try:
                 target.relative_to(root)
             except ValueError:
-                log.warning("跳过表情包 %s：文件不在素材目录内（%s）", name, rel_text)
+                log.warning(
+                    "跳过表情包 %s（模块 %s）：文件不在模块目录内（%s）",
+                    entry_name,
+                    pack_id,
+                    rel_text,
+                )
                 continue
             if not target.is_file():
-                log.warning("跳过表情包 %s：文件缺失（%s）", name, rel_text)
+                log.warning(
+                    "跳过表情包 %s（模块 %s）：文件缺失（%s）",
+                    entry_name,
+                    pack_id,
+                    rel_text,
+                )
                 continue
 
             emotions_raw = item.get("emotions") or item.get("emotion") or []
@@ -197,25 +286,35 @@ class MemePool:
             except (TypeError, ValueError):
                 weight = 1.0
 
-            self.entries.append(
+            entries.append(
                 MemeEntry(
-                    name=name,
-                    url="/assets/memes/" + _quote_path(rel_text),
+                    name=entry_name,
+                    url="/assets/memes/packs/" + _quote_path(f"{pack_id}/{rel_text}"),
                     desc=desc,
                     emotions=emotions,
                     weight=weight,
+                    pack=pack_id,
                 )
             )
-            seen.add(name)
+            seen.add(entry_name)
 
-        log.info("表情包已加载：%s 张（%s）", len(self.entries), manifest)
+        log.info("表情包模块已加载：%s（%s 张）", pack_id, len(entries))
+        return MemePack(
+            id=pack_id,
+            name=name,
+            description=description,
+            entries=tuple(entries),
+            keywords=keywords,
+        )
 
-    def _load_emotion_keywords(self, raw: object) -> None:
+    @staticmethod
+    def _parse_emotion_keywords(raw: object) -> dict[str, tuple[str, ...]]:
+        result: dict[str, tuple[str, ...]] = {}
         if not isinstance(raw, dict):
-            return
+            return result
         custom = raw.get("emotion_keywords")
         if not isinstance(custom, dict):
-            return
+            return result
         for raw_tag, raw_words in custom.items():
             tag = _text(raw_tag)
             if not tag:
@@ -233,9 +332,92 @@ class MemePool:
             )
             if not words:
                 continue
-            self.keywords[tag] = tuple(
-                dict.fromkeys((*self.keywords.get(tag, ()), *words))
+            result[tag] = tuple(
+                dict.fromkeys((*result.get(tag, ()), *words))
             )
+        return result
+
+    def _activate(self, requested: Iterable[str] | str | None) -> None:
+        if requested is None:
+            requested = []
+        if isinstance(requested, str):
+            requested = [requested]
+        requested_ids = [_text(item) for item in requested]
+        if "*" in requested_ids:
+            active_ids = list(self.packs.keys())
+        else:
+            active_ids = []
+            seen_ids: set[str] = set()
+            for pack_id in requested_ids:
+                if not pack_id or pack_id in seen_ids:
+                    continue
+                if pack_id not in self.packs:
+                    log.warning("未知表情包模块：%s", pack_id)
+                    continue
+                active_ids.append(pack_id)
+                seen_ids.add(pack_id)
+
+        self.active_packs = tuple(active_ids)
+        entries: list[MemeEntry] = []
+        seen_names: set[str] = set()
+        for pack_id in active_ids:
+            for entry in self.packs[pack_id].entries:
+                if entry.name in seen_names:
+                    log.warning(
+                        "跳过跨模块重名表情：%s（模块 %s）",
+                        entry.name,
+                        pack_id,
+                    )
+                    continue
+                entries.append(entry)
+                seen_names.add(entry.name)
+        self.entries = entries
+
+        keywords: dict[str, tuple[str, ...]] = {
+            tag: tuple(words) for tag, words in self._builtin_keywords.items()
+        }
+        for pack_id in active_ids:
+            for tag, words in self.packs[pack_id].keywords.items():
+                keywords[tag] = tuple(
+                    dict.fromkeys((*keywords.get(tag, ()), *words))
+                )
+        self.keywords = keywords
+
+        log.info(
+            "启用表情包模块：%s；共 %s 张",
+            "、".join(active_ids) if active_ids else "（无）",
+            len(entries),
+        )
+
+    def set_active_packs(self, pack_ids: Iterable[str]) -> tuple[str, ...]:
+        """Switch active modules in this process; ``config.json`` is not rewritten."""
+
+        self._activate(pack_ids)
+        self.config.packs = list(self.active_packs)
+        return self.active_packs
+
+    @property
+    def library(self) -> list[MemeEntry]:
+        """All valid pack entries, including currently disabled modules."""
+
+        return [
+            entry for pack in self.packs.values() for entry in pack.entries
+        ]
+
+    def pack_list(self) -> list[dict[str, Any]]:
+        """Public metadata for every discovered module."""
+
+        active = set(self.active_packs)
+        return [
+            {
+                "id": pack.id,
+                "name": pack.name,
+                "description": pack.description,
+                "active": pack.id in active,
+                "meme_count": len(pack.entries),
+            }
+            for pack in self.packs.values()
+        ]
 
     # ----- read helpers --------------------------------------------------
     @property
@@ -250,9 +432,15 @@ class MemePool:
         entry = self.by_name(name)
         return entry.url if entry else ""
 
-    def public_list(self) -> list[dict[str, Any]]:
-        """Browser-safe catalog for the UI and future gallery."""
+    def public_list(self, *, all_entries: bool = False) -> list[dict[str, Any]]:
+        """Browser-safe catalog for the UI and future gallery.
 
+        ``all_entries`` returns every valid module's entries so old messages
+        can still render after a module is disabled. Selection/prompt code
+        should keep using ``entries`` (active modules only).
+        """
+
+        source = self.library if all_entries else self.entries
         return [
             {
                 "name": entry.name,
@@ -260,8 +448,9 @@ class MemePool:
                 "description": entry.desc,
                 "emotions": list(entry.emotions),
                 "weight": entry.weight,
+                "pack": entry.pack,
             }
-            for entry in self.entries
+            for entry in source
         ]
 
     @staticmethod

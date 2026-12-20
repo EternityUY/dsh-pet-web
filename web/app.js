@@ -595,7 +595,11 @@ function applyBootstrap(boot, anim, memes) {
   state.boot = boot;
   state.anim = anim;
   state.memeIndex = new Map();
-  const memeList = Array.isArray(memes?.memes) ? memes.memes : [];
+  const memeList = Array.isArray(memes?.library)
+    ? memes.library
+    : Array.isArray(memes?.memes)
+      ? memes.memes
+      : [];
   for (const entry of memeList) {
     if (entry && entry.name && entry.url) {
       state.memeIndex.set(entry.name, entry);

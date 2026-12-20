@@ -1,7 +1,7 @@
 {
   "app": {
     "name": "大肥鱼 Web 宠物",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "server": {
     "host": "0.0.0.0",
@@ -22,9 +22,10 @@
   },
   "memes": {
     "enabled": true,
+    "packs": ["maid", "murasame"],
     "chat_enabled": true,
     "whisper_enabled": true,
-    "max_candidates": 30,
+    "max_candidates": 40,
     "emotion_trigger_enabled": true,
     "emotion_trigger_chance": 0.4,
     "cooldown_sec": 15

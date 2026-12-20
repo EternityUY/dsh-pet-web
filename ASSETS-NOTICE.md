@@ -21,7 +21,7 @@
 
 本项目的 `assets/mov/` 是从同一套 dsh-pet 素材转出的 HEVC alpha 版本，用于 iPhone/iPad/Safari；许可同上。
 
-`assets/memes/` 下的 27 张表情图和 `memes.json` 清单来自 dsh-pet 的 `assets/memes/`；许可同上。
+`assets/memes/packs/maid/` 下的 27 张表情图和 `pack.json` 清单来自 dsh-pet 的 `assets/memes/`；许可同上。其他本地表情模块（如果存在且未随仓库提交）不在本声明覆盖范围内，公开或商用前请自行确认授权。
 
 ## SenseVoice 语音模型
 

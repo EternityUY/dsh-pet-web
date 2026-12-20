@@ -78,20 +78,25 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 
 改完重启服务。`memory_rounds` 是带给模型的历史轮数；聊天记录本身会一直留在 `data/pet.db` 里。
 
-## 表情包
+## 表情包模块
 
-原版 27 张表情已经放在 `assets/memes/`，并在 `assets/memes/memes.json` 里登记。头顶气泡和聊天消息都会显示表情包；聊天里的图点一下可以看大图。
+表情包按模块放在 `assets/memes/packs/<模块名>/`，每个目录里有自己的 `pack.json` 和图片。程序只会把 `config.json` 里 `memes.packs` 选中的模块注入聊天、碎碎念和情绪兜底；没选中的模块仍会加载到“图片库”里用于显示旧消息，但不会给模型看，也不会被自动挑选。这样蓝毛小女仆、丛雨等素材不会混在一起。
 
-选图有三条路：
+当前仓库默认带 `maid` 模块（原版 27 张）。其他模块如果本地存在，也按同样结构放在 `assets/memes/packs/<模块名>/`；未提交的素材不会出现在 Git 里。
 
-1. **聊天**：模型看到候选清单后，在回复末尾写 `[图:名称]`。服务端校验名称、剥掉标记，把图片名存进消息的 `meme` 字段。
-2. **情绪兜底**：模型没选时，如果用户消息或回复命中 `backend/memes.py` 里的情绪关键词，会按配置概率再补一张；默认概率 40%，冷却 15 秒，不额外调用模型。
-3. **碎碎念**：随机挑一张，把画面描述告诉模型，让这句话贴合图片。
+每个模块的 `pack.json` 顶层字段：
 
-新增表情：
+```json
+{
+  "id": "maid",
+  "name": "蓝毛小女仆",
+  "description": "模块说明，给设置/展示用",
+  "emotion_keywords": { "害羞": ["害羞", "脸红"] },
+  "memes": [ ... ]
+}
+```
 
-1. 把 PNG 放进 `assets/memes/`，文件名和清单里的 `file` 一致。
-2. 在 `assets/memes/memes.json` 的 `memes` 数组里加一条：
+`id` 必须和目录名一致；不写时按目录名。`memes` 必填（数组或 `名称 -> 描述` 映射），缺失的模块会被跳过并写日志。`memes` 条目和以前一样：
 
 ```json
 {
@@ -103,11 +108,76 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 }
 ```
 
-3. 重启服务。
+`file` 可以省略，默认是 `<name>.png`；可以写模块目录下的子目录，但不能跳出模块目录。`name` 在所有会同时启用的模块里必须唯一，否则后加载的同名条目会被跳过并写日志。
 
-表情包很多时不会一次全塞给模型：有情绪命中时按关键词筛出最相关的 `max_candidates` 张（默认 30），没命中时按 `weight` 取前 30 张，再由模型选。所以 `desc` 写短一点、`emotions` 写准一点最重要。`name` 必须唯一，模型靠它回传；`file` 可以省略，默认是 `<name>.png`。清单也兼容 dsh-pet 的 `名称 -> 描述` 映射写法。
+启用哪些模块：
 
-新情绪也可以不改代码：在 `memes.json` 顶层加 `emotion_keywords`，例如清单里已经预置了 `"害羞": ["害羞", "脸红", "不好意思", "别看我"]`；以后哪张图的 `emotions` 写了 `"害羞"`，这些词就会参与筛选。内置情绪词仍在 `backend/memes.py` 的 `EMOTION_KEYWORDS`。
+```json
+"memes": {
+  "packs": ["maid"]
+}
+```
+
+- `["maid"]`：只用蓝毛小女仆
+- `["<模块名>"]`：只用指定模块
+- `["maid", "<模块名>"]`：混合，按列表顺序
+- `["*"]`：所有已发现的模块
+- `[]`：不启用任何模块（图片库还在，只是不参与选图/注入）
+
+配置里写了但本地不存在的模块会被跳过并写日志，不影响其他模块。
+
+改完 `config.json` 重启服务生效。后端保留了 `MemePool.set_active_packs()`，方便程序运行时切换；当前没有做网页设置面板。
+
+选图有三条路：
+
+1. **聊天**：模型看到当前启用模块的候选清单后，在回复末尾写 `[图:名称]`。服务端校验名称、剥掉标记，把图片名存进消息的 `meme` 字段。
+2. **情绪兜底**：模型没选时，如果用户消息或回复命中当前启用模块的情绪关键词，会按配置概率再补一张；默认概率 40%，冷却 15 秒，不额外调用模型。
+3. **碎碎念**：从当前启用模块里随机挑一张，把画面描述告诉模型，让这句话贴合图片。
+
+表情包很多时不会一次全塞给模型：有情绪命中时按关键词筛出最相关的 `max_candidates` 张（默认 30），没命中时按 `weight` 取前 30 张，再由模型选。所以 `desc` 写短一点、`emotions` 写准一点最重要。`name` 必须唯一，模型靠它回传。混用多个模块时，如果总条目数超过 `max_candidates`，每轮只会给模型最多这么多张；想让全部模块都进入候选，就把 `max_candidates` 调到不小于模块总条目数。`pack.json` 的 `memes` 也兼容 dsh-pet 的 `名称 -> 描述` 映射写法（例如 `"memes": {"无语": "描述"}`）。
+
+新情绪也可以不改代码：在对应模块的 `pack.json` 顶层加 `emotion_keywords`，例如 `maid` 模块已经预置了 `"害羞": ["害羞", "脸红", "不好意思", "别看我"]`；以后哪张图的 `emotions` 写了 `"害羞"`，这些词就会参与筛选。内置情绪词仍在 `backend/memes.py` 的 `EMOTION_KEYWORDS`。每个模块的关键词只在模块启用时生效。
+
+`GET /api/memes` 现在返回：
+
+- `memes`：当前启用模块的条目（模型注入用这些）
+- `library`：所有已加载模块的条目，前端用它显示历史消息里已经发过的图；某个模块被关掉后旧图仍能显示
+- `packs`：每个模块的 `id/name/description/active/meme_count`
+- `active_packs`：当前启用的模块 id
+
+前端头顶气泡和聊天消息都会显示表情包；聊天里的图点一下可以看大图。历史里来自已禁用模块的图仍会显示，但不会再把 `[图:名称]` 注入后续 prompt。
+
+新增单张表情：放进 `assets/memes/packs/<模块>/`，在对应 `pack.json` 的 `memes` 里加一条，重启服务。
+
+### 新增人物模块
+
+以新增角色 `yuki` 为例，不需要改代码：
+
+1. 建目录 `assets/memes/packs/yuki/`，把图片放进去。
+2. 同目录写 `pack.json`，`id` 必须和目录名一致：
+
+```json
+{
+  "id": "yuki",
+  "name": "雪",
+  "description": "雪的表情包",
+  "emotion_keywords": { "开心": ["开心", "高兴"] },
+  "memes": [
+    {
+      "name": "雪开心",
+      "file": "雪开心.png",
+      "desc": "雪在笑，适合开心时用",
+      "emotions": ["开心"],
+      "weight": 1.0
+    }
+  ]
+}
+```
+
+3. 在 `config.json` 的 `memes.packs` 里加 `"yuki"`，重启服务。
+4. 如果角色也要换，改 `config.json` 的 `pet.name` / `pet.persona`。
+5. 启用模块多了以后，把 `max_candidates` 调到不小于启用模块的总条目数，否则每轮只会给模型最多这个数量。
+6. 不打算公开的版权素材继续放本地并加入本地 Git 排除；要提交前先确认授权。
 
 `config.json` 的 `memes` 段可以单独关掉聊天选图、碎碎念配图或情绪兜底，也可以调概率、冷却和候选数量。
 
@@ -132,6 +202,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | `asr.num_threads` | CPU 识别线程数，默认 2 |
 | `asr.max_seconds` | 单段录音上限，默认 30 秒 |
 | `memes.enabled` | 表情包总开关 |
+| `memes.packs` | 启用哪些表情模块；如 `["maid"]`，`["*"]` 全部，`[]` 一个都不用 |
 | `memes.chat_enabled` | 聊天时是否让模型选表情 |
 | `memes.whisper_enabled` | 碎碎念是否随机配表情 |
 | `memes.emotion_trigger_enabled` | 模型没选时是否按情绪关键词兜底配图 |
@@ -146,7 +217,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | GET | `/api/health` | 健康检查、模型/语音/语音识别/素材格式 |
 | GET | `/api/bootstrap` | 首屏配置、最近聊天、清空序号 |
 | GET | `/api/animations` | 动画清单、动作池、点击音效 |
-| GET | `/api/memes` | 表情包清单、图片 URL、情绪标签和开关 |
+| GET | `/api/memes` | 启用模块、完整图片库、模块元数据、图片 URL、情绪标签和开关 |
 | GET | `/api/state?client_id=` | 共享气泡、busy、下次碎碎念、聊天数 |
 | GET | `/api/messages?after_id=&limit=` | 增量聊天记录 |
 | POST | `/api/chat` | `{"text":"...","client_id":"..."}` |
@@ -182,7 +253,10 @@ dsh-pet-web/
     webm/                115 个 VP9 alpha 动画（Chrome/Firefox/安卓）
     mov/                 115 个 HEVC alpha 动画（iPhone/iPad/Safari）
     sound/ fonts/ logo.png
-    memes/               27 张表情 PNG + memes.json
+    memes/
+      packs/
+        maid/            27 张原版表情 + pack.json
+        <模块名>/         其他模块（如本地模块）；用 memes.packs 启用
   data/
     pet.db               SQLite（自动创建）
     tts_cache/           TTS 缓存
@@ -197,8 +271,8 @@ dsh-pet-web/
 - 同时开多个标签页时，自动朗读可能各念一遍；这是浏览器端行为，暂未做“只让一个标签页出声”的选举。
 - 自动碎碎念只在有页面每 2 秒轮询时触发；关掉所有页面就不会自己说话。
 - 头顶气泡只在聊天、碎碎念或手动触发时出现 15–20 秒，**不是常驻**；刷新页面不会重放上一句。这是为了和 dsh-pet 保持一致。
-- 没有做设置面板；表情包靠编辑 `assets/memes/memes.json` 管理，改完要重启。余额/睡觉/壁纸等 dsh-pet 扩展也还没有。
-- 表情包是静态图片；情绪关键词内置在 `backend/memes.py`，新情绪可以优先在 `memes.json` 顶层的 `emotion_keywords` 里追加，不用改代码；改完清单要重启服务。
+- 没有做设置面板；表情包靠编辑 `config.json` 的 `memes.packs` 选模块、编辑 `assets/memes/packs/<模块>/pack.json` 管理图片，改完要重启。余额/睡觉/壁纸等 dsh-pet 扩展也还没有。
+- 表情包是静态图片；情绪关键词内置在 `backend/memes.py`，新情绪可以优先在该模块 `pack.json` 顶层的 `emotion_keywords` 里追加，不用改代码；改完清单要重启服务。
 
 ## 素材许可
 

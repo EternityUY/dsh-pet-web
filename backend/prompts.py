@@ -88,13 +88,19 @@ def system_prompt(
     return "\n".join(lines)
 
 
-def _history_content(message: dict[str, Any], *, include_meme: bool = True) -> str:
+def _history_content(
+    message: dict[str, Any],
+    *,
+    include_meme: bool = True,
+    allowed_memes: set[str] | None = None,
+) -> str:
     content = str(message.get("content") or "")
     if message.get("role") == "assistant":
         if message.get("action"):
             content += f"\n[动作:{message['action']}]"
-        if include_meme and message.get("meme"):
-            content += f"\n[图:{message['meme']}]"
+        meme = message.get("meme")
+        if include_meme and meme and (allowed_memes is None or meme in allowed_memes):
+            content += f"\n[图:{meme}]"
     return content
 
 
@@ -103,6 +109,7 @@ def build_history_messages(
     now: datetime,
     *,
     include_meme: bool = True,
+    allowed_memes: set[str] | None = None,
 ) -> list[dict[str, str]]:
     """Convert stored chat rows into OpenAI-style messages.
 
@@ -110,6 +117,8 @@ def build_history_messages(
     dsh-pet: models otherwise copy the format into their own replies).
     Assistant memes are replayed as ``[图:名称]`` so the model knows which
     picture it used last turn, the same contract as dsh-pet's chat memory.
+    When a pack is disabled, pass its active names via ``allowed_memes`` so
+    old pictures from that pack are not injected into the prompt again.
     """
 
     now_ms = now.timestamp() * 1000
@@ -118,7 +127,11 @@ def build_history_messages(
         role = message.get("role")
         if role not in ("user", "assistant"):
             continue
-        content = _history_content(message, include_meme=include_meme)
+        content = _history_content(
+            message,
+            include_meme=include_meme,
+            allowed_memes=allowed_memes,
+        )
         if role == "user":
             created = message.get("created_at")
             if isinstance(created, (int, float)):
