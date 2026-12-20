@@ -1,0 +1,363 @@
+"""Chat, memory, whisper scheduling and shared live state."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from . import animations, prompts
+from .config import Config
+from .db import Database
+from .llm import LLMClient, LLMError
+from .memes import MemePool
+from .tts import TTSClient
+
+log = logging.getLogger("petweb.service")
+
+
+class ChatFailure(Exception):
+    """A chat request failed after the user's message was already stored."""
+
+    def __init__(self, message: str, user_message: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.user_message = user_message
+
+
+class PetService:
+    def __init__(
+        self,
+        config: Config,
+        db: Database,
+        llm: LLMClient,
+        tts: TTSClient,
+        assets_dir: Path,
+    ) -> None:
+        self.config = config
+        self.db = db
+        self.llm = llm
+        self.tts = tts
+        self.assets_dir = assets_dir
+        self.memes = MemePool(assets_dir / "memes", config.memes)
+        self.chat_lock = asyncio.Lock()
+        self.busy = False
+        self.latest_bubble: dict[str, Any] | None = None
+        self.clients: dict[str, float] = {}
+        self.next_whisper_at = time.time() + config.pet.whisper_interval_sec
+        self._task: asyncio.Task[None] | None = None
+        self._stopping = False
+        self._last_meme_name: str | None = None
+        self._auto_meme_ready_at = 0.0
+
+    # ----- lifecycle -----------------------------------------------------
+    async def start(self) -> None:
+        if self.config.pet.whisper_enabled and self._task is None:
+            self._task = asyncio.create_task(self._whisper_loop(), name="pet-web-whisper")
+
+    async def stop(self) -> None:
+        self._stopping = True
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+
+    # ----- active clients ------------------------------------------------
+    def touch_client(self, client_id: str | None) -> None:
+        key = (client_id or "_anonymous")[:100]
+        now = time.time()
+        self.clients[key] = now
+        if len(self.clients) > 64:
+            cutoff = now - 600
+            self.clients = {k: v for k, v in self.clients.items() if v >= cutoff}
+
+    def active_client_count(self, now: float | None = None) -> int:
+        current = time.time() if now is None else now
+        return sum(1 for stamp in self.clients.values() if current - stamp <= 25.0)
+
+    def has_active_client(self) -> bool:
+        return self.active_client_count() > 0
+
+    # ----- chat ----------------------------------------------------------
+    async def chat(self, text: str, client_id: str | None = None) -> dict[str, Any]:
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("说点什么吧")
+        if len(text) > 2000:
+            raise ValueError("消息太长啦，最多 2000 个字")
+        self.touch_client(client_id)
+
+        async with self.chat_lock:
+            self.busy = True
+            user_msg: dict[str, Any] | None = None
+            try:
+                now = datetime.now()
+                history = self.db.get_recent_chat(self.config.pet.memory_rounds)
+                system = prompts.system_prompt(
+                    self.config.pet.persona,
+                    self.config.pet.name,
+                    now,
+                    history_times=bool(history),
+                )
+                memes_allowed = bool(
+                    self.config.memes.enabled and self.config.memes.chat_enabled
+                )
+                messages = prompts.build_history_messages(
+                    history, now, include_meme=memes_allowed
+                )
+                names = (
+                    animations.chat_action_names()
+                    if self.config.pet.chat_action_enabled
+                    else []
+                )
+                meme_entries = self.memes.chat_candidates(
+                    "\n".join(
+                        [text]
+                        + [
+                            str(message.get("content") or "")
+                            for message in history[-3:]
+                        ]
+                    )
+                )
+                user_msg = self.db.add_message("user", text, "chat")
+                instruction = prompts.action_instruction(names) if names else ""
+                if meme_entries:
+                    instruction += prompts.meme_instruction(
+                        self.memes.catalog(meme_entries)
+                    )
+                messages.append({"role": "user", "content": text + instruction})
+
+                raw = await self.llm.generate(system, messages)
+                cleaned, action = prompts.extract_chat_action(raw, names)
+                cleaned, meme = prompts.extract_chat_meme(cleaned, self.memes.names)
+                if not memes_allowed:
+                    meme = None
+                elif meme is None:
+                    meme = self._maybe_auto_meme(text, cleaned)
+                if not cleaned:
+                    cleaned = "……"
+                assistant_msg = self.db.add_message(
+                    "assistant", cleaned, "chat", action, meme
+                )
+                if meme:
+                    self._last_meme_name = meme
+                self.latest_bubble = assistant_msg
+                self.next_whisper_at = time.time() + self.config.pet.whisper_interval_sec
+                return {
+                    "user": user_msg,
+                    "assistant": assistant_msg,
+                    "action": action,
+                }
+            except LLMError as exc:
+                log.warning("chat failed: %s", exc)
+                if user_msg is not None:
+                    raise ChatFailure(str(exc), user_msg) from exc
+                raise
+            except Exception as exc:  # keep the server alive and the UI informed
+                log.exception("unexpected chat failure")
+                if user_msg is not None:
+                    raise ChatFailure("生成失败了，稍后再试试吧", user_msg) from exc
+                raise
+            finally:
+                self.busy = False
+
+    def _maybe_auto_meme(self, user_text: str, reply_text: str) -> str | None:
+        """Pick a meme for a clearly expressed emotion when the model didn't.
+
+        This is a local, cheap fallback.  It only runs when the reply (or the
+        user's line that prompted it) contains a known emotion keyword, so it
+        does not add another model call and cannot fire on every message.
+        """
+
+        cfg = self.config.memes
+        if not (cfg.enabled and cfg.chat_enabled and cfg.emotion_trigger_enabled):
+            return None
+        if cfg.emotion_trigger_chance <= 0:
+            return None
+        now = time.time()
+        if now < self._auto_meme_ready_at:
+            return None
+        if random.random() >= cfg.emotion_trigger_chance:
+            return None
+        emotions = self.memes.detect_emotions(f"{user_text}\n{reply_text}")
+        picked = self.memes.pick_for_emotions(
+            emotions, exclude=self._last_meme_name
+        )
+        if picked is None:
+            return None
+        self._auto_meme_ready_at = now + cfg.cooldown_sec
+        return picked.name
+
+    # ----- whisper -------------------------------------------------------
+    async def whisper(self, client_id: str | None = None) -> dict[str, Any]:
+        self.touch_client(client_id)
+        if not self.llm.available:
+            raise LLMError("还没有配置模型 API Key，请检查 .env 里的 DEEPSEEK_API_KEY")
+
+        async with self.chat_lock:
+            self.busy = True
+            try:
+                now = datetime.now()
+                system = prompts.system_prompt(
+                    self.config.pet.persona,
+                    self.config.pet.name,
+                    now,
+                    history_times=False,
+                )
+                meme_entry = None
+                if self.config.memes.enabled and self.config.memes.whisper_enabled:
+                    meme_entry = self.memes.pick_random(
+                        exclude=self._last_meme_name
+                    )
+                content = prompts.WHISPER_INSTRUCTION
+                if meme_entry is not None:
+                    content += prompts.whisper_meme_instruction(meme_entry.desc)
+                raw = await self.llm.generate(
+                    system,
+                    [{"role": "user", "content": content}],
+                )
+                text = prompts.clean_whisper(raw)
+                if not text:
+                    raise LLMError("模型没有返回可用的碎碎念")
+                action = (
+                    random.choice(animations.WHISPER_ANIMATIONS)
+                    if animations.WHISPER_ANIMATIONS
+                    else None
+                )
+                meme = meme_entry.name if meme_entry is not None else None
+                message = self.db.add_message(
+                    "assistant", text, "whisper", action, meme
+                )
+                if meme:
+                    self._last_meme_name = meme
+                self.latest_bubble = message
+                self.next_whisper_at = time.time() + self.config.pet.whisper_interval_sec
+                return message
+            finally:
+                self.busy = False
+
+    async def _whisper_loop(self) -> None:
+        while not self._stopping:
+            await asyncio.sleep(1.0)
+            if self._stopping:
+                break
+            if not self.config.pet.whisper_enabled:
+                continue
+            if not self.llm.available or self.busy:
+                continue
+            if not self.has_active_client():
+                continue
+            if time.time() < self.next_whisper_at:
+                continue
+            try:
+                await self.whisper()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("automatic whisper failed: %s", exc)
+                self.next_whisper_at = time.time() + self.config.pet.whisper_interval_sec
+
+    # ----- state / bootstrap --------------------------------------------
+    def state(self, client_id: str | None = None) -> dict[str, Any]:
+        now = time.time()
+        self.touch_client(client_id)
+        next_whisper_sec: int | None = None
+        if self.config.pet.whisper_enabled and self.llm.available:
+            next_whisper_sec = max(0, int(self.next_whisper_at - now))
+        return {
+            "latest_bubble": self.latest_bubble,
+            "busy": self.busy,
+            "next_whisper_sec": next_whisper_sec,
+            "active_clients": self.active_client_count(now),
+            "chat_count": self.db.chat_count(),
+            "chat_max_id": self.db.latest_chat_id(),
+            "chat_clear_seq": self.db.chat_clear_seq(),
+        }
+
+    def memes_payload(self) -> dict[str, Any]:
+        """Browser catalog: names/URLs/emotions for rendering old and new memes."""
+
+        return {
+            "enabled": self.config.memes.enabled,
+            "chat_enabled": self.config.memes.chat_enabled,
+            "whisper_enabled": self.config.memes.whisper_enabled,
+            "emotion_trigger_enabled": self.config.memes.emotion_trigger_enabled,
+            "memes": self.memes.public_list(),
+        }
+
+    def available_formats(self) -> list[str]:
+        formats = []
+        webm = self.assets_dir / "webm"
+        mov = self.assets_dir / "mov"
+        if webm.is_dir() and next(webm.glob("*.webm"), None) is not None:
+            formats.append("webm")
+        if mov.is_dir() and next(mov.glob("*.mov"), None) is not None:
+            formats.append("mov")
+        return formats
+
+    def bootstrap(self) -> dict[str, Any]:
+        next_whisper_sec = None
+        if self.config.pet.whisper_enabled and self.llm.available:
+            next_whisper_sec = max(0, int(self.next_whisper_at - time.time()))
+        return {
+            "app": {
+                "name": self.config.app.name,
+                "version": self.config.app.version,
+            },
+            "pet": {
+                "name": self.config.pet.name,
+                "memory_rounds": self.config.pet.memory_rounds,
+                "chat_action_enabled": self.config.pet.chat_action_enabled,
+                "whisper_enabled": self.config.pet.whisper_enabled,
+                "whisper_interval_sec": self.config.pet.whisper_interval_sec,
+                "random_action_enabled": self.config.pet.random_action_enabled,
+                "random_action_min_sec": self.config.pet.random_action_min_sec,
+                "random_action_max_sec": self.config.pet.random_action_max_sec,
+                "click_sound_enabled": self.config.pet.click_sound_enabled,
+                "click_sound_volume": self.config.pet.click_sound_volume,
+            },
+            "memes": {
+                "enabled": self.config.memes.enabled,
+                "chat_enabled": self.config.memes.chat_enabled,
+                "whisper_enabled": self.config.memes.whisper_enabled,
+                "count": len(self.memes.entries),
+            },
+            "llm": {
+                "model": self.config.llm.model,
+                "available": self.llm.available,
+            },
+            "voice": {
+                "enabled": self.config.voice.enabled,
+                "whisper_enabled": self.config.voice.whisper_enabled,
+                "name": self.config.voice.name,
+                "voices": self.config.voice.voices,
+                "volume": self.config.voice.volume,
+            },
+            "messages": self.db.get_chat_messages(limit=200),
+            "latest_bubble_id": (
+                self.latest_bubble["id"] if self.latest_bubble is not None else None
+            ),
+            "next_whisper_sec": next_whisper_sec,
+            "chat_clear_seq": self.db.chat_clear_seq(),
+            "formats": self.available_formats(),
+        }
+
+    # ----- clearing ------------------------------------------------------
+    async def clear(self) -> dict[str, int]:
+        async with self.chat_lock:
+            self.busy = True
+            try:
+                removed, clear_seq = self.db.clear_chat()
+                self.latest_bubble = None
+                self.next_whisper_at = (
+                    time.time() + self.config.pet.whisper_interval_sec
+                )
+                return {"removed": removed, "chat_clear_seq": clear_seq}
+            finally:
+                self.busy = False

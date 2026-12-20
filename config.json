@@ -1,0 +1,63 @@
+{
+  "app": {
+    "name": "大肥鱼 Web 宠物",
+    "version": "0.3.0"
+  },
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8765
+  },
+  "pet": {
+    "name": "蓝毛小女仆",
+    "persona": "你是主人桌面上的Q版蓝发小女仆，会时不时碎碎念一句。说话要自然随意、短短一句（20字以内），温柔乖巧带点俏皮，说人话不啰嗦，不要解释你自己，不要提你是AI。",
+    "memory_rounds": 10,
+    "chat_action_enabled": true,
+    "whisper_enabled": true,
+    "whisper_interval_sec": 300,
+    "random_action_enabled": true,
+    "random_action_min_sec": 25,
+    "random_action_max_sec": 70,
+    "click_sound_enabled": true,
+    "click_sound_volume": 0.35
+  },
+  "memes": {
+    "enabled": true,
+    "chat_enabled": true,
+    "whisper_enabled": true,
+    "max_candidates": 30,
+    "emotion_trigger_enabled": true,
+    "emotion_trigger_chance": 0.4,
+    "cooldown_sec": 15
+  },
+  "llm": {
+    "base_url": "https://api.deepseek.com/v1",
+    "model": "deepseek-flash",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.8,
+    "timeout_sec": 90
+  },
+  "voice": {
+    "enabled": true,
+    "whisper_enabled": true,
+    "name": "zh-CN-XiaoyiNeural",
+    "fallback_name": "zh-CN-XiaoxiaoNeural",
+    "rate": "+0%",
+    "volume": 0.95,
+    "voices": [
+      "zh-CN-XiaoyiNeural",
+      "zh-CN-XiaoxiaoNeural",
+      "zh-CN-YunxiNeural",
+      "zh-CN-YunjianNeural",
+      "zh-CN-liaoning-XiaobeiNeural",
+      "zh-CN-shaanxi-XiaoniNeural"
+    ]
+  },
+  "asr": {
+    "enabled": true,
+    "model_path": "models/sensevoice/model.int8.onnx",
+    "tokens_path": "models/sensevoice/tokens.txt",
+    "num_threads": 2,
+    "use_itn": true,
+    "max_seconds": 30
+  }
+}

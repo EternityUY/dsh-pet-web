@@ -1,0 +1,188 @@
+# dsh-pet-web 交接说明（v0.3.0）
+
+## 0. 一句话
+
+这是一个已经跑通的局域网 Web 宠物服务：FastAPI + SQLite + 原生前端，把 `dsh-pet` 的 115 个透明动画和 27 张表情包搬进浏览器，接 DeepSeek 聊天、Edge TTS、SenseVoice 语音输入，手机/平板/电脑都能用。
+
+## 1. 位置、运行方式、地址
+
+- 工作目录：`C:\Users\uygm2\Project\Ai`
+- 项目目录：`C:\Users\uygm2\Project\Ai\dsh-pet-web`
+- Git 仓库：<https://github.com/EternityUY/dsh-pet-web>（public，分支 `main`）
+- 仓库不提交 `.env`、`data/pet.db*`、`data/tts_cache/` 和 `models/sensevoice/model.int8.onnx`（约 228 MB）；新克隆要按 README 补模型
+- Python：`C:\Users\uygm2\Anaconda3\python.exe`
+- 监听：`0.0.0.0:8765`
+- 本机：`http://127.0.0.1:8765/`
+- 局域网：`http://192.168.101.12:8765/`（以启动横幅为准；不要用 `192.168.125.1` / `192.168.119.1` 这类虚拟网卡地址）
+- 启动：双击 `start.bat`，或：
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
+  ```
+- 服务可能已经在后台运行。**先 `GET /api/health` 检查**；如果 8765 已被占用，不要重复起第二个实例，先确认是不是它。
+- 本次交接时后台服务是 PID 14144（可能已变），版本 `0.3.0`；日志在 `C:\Users\uygm2\Project\Ai\.tmp\petweb-logs\`。
+- Windows 防火墙已给 `Anaconda3\python.exe` 放行 Public 入站；不要随意改防火墙。
+
+## 2. 技术栈与结构
+
+- FastAPI + uvicorn + SQLite + 原生 HTML/CSS/JS
+- **没有 Vue/React，没有 Node 构建步骤**；不要为了小改动引入框架
+- 动画：115 个透明 webm（VP9 alpha）+ 115 个 mov（HEVC alpha）
+  - Chrome/Firefox/安卓 → `assets/webm`
+  - iPhone/iPad/Safari → `assets/mov`
+  - 前端用两个 `<video>` 交叉淡入，不要换成 Live2D
+- 关键文件：
+  - `app.py`：FastAPI 入口、lifespan、所有 API、静态挂载、启动横幅
+  - `backend/config.py`：`config.json` + `.env`
+  - `backend/memes.py`：表情清单、情绪关键词筛选、随机选图
+  - `backend/service.py`：聊天锁、记忆、碎碎念调度、多端共享状态、表情触发
+  - `backend/llm.py`：DeepSeek OpenAI 兼容客户端
+  - `backend/tts.py`：Edge TTS 缓存、重试、备用音色
+  - `backend/asr.py`：SenseVoice + sherpa-onnx
+  - `backend/db.py`：SQLite，消息（含 `meme` 列）和 `chat_clear_seq`
+  - `web/index.html` / `web/style.css` / `web/app.js`：双 video、气泡/聊天表情、灯箱
+  - `models/sensevoice/`：`tokens.txt` + `LICENSE`；`model.int8.onnx`（约 228 MB）不随 Git 提交
+  - `assets/`：约 206 MB，动画/音效/字体/logo；`assets/memes/` 下是 27 张表情和 `memes.json`
+  - `data/pet.db`：聊天记录；`data/tts_cache/`：TTS 缓存
+- 前端静态资源查询串当前是 `?v=0.3.0`。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
+
+## 3. 已实现功能
+
+- 115 个动画：待机呼吸、点击反应、拖拽悬空、落地碰撞、随机小动作、思考、碎碎念
+- 点击、拖拽、抛起、重力、弹跳、碰撞反馈
+- DeepSeek `deepseek-flash` 聊天；SQLite 持久记忆，默认 10 轮
+- 动作标记驱动动画；聊天回复可触发动作
+- 手动碎碎念 + 自动碎碎念（默认 300 秒）
+- Edge TTS 中文语音；失败自动退回浏览器 `speechSynthesis`
+- 多设备同步：一台发消息，其他设备同步气泡和聊天记录
+- 清空聊天记录会通过 `chat_clear_seq` 同步到其他设备
+- 手机/平板响应式布局、PWA manifest、图标
+- **表情包（v0.3.0）**：
+  - 27 张原版 PNG 在 `assets/memes/`，清单 `assets/memes/memes.json` 条目字段为 `name/file/desc/emotions/weight`；也兼容 dsh-pet 的 `名称 -> 描述` 映射
+  - 清单顶层 `emotion_keywords` 可追加新情绪关键词（示例预置了「害羞」），不用改代码；内置词在 `backend/memes.py` 的 `EMOTION_KEYWORDS`
+  - 聊天：`service.chat` 只把当前候选（最多 `max_candidates` 张）附在 prompt 后面；模型用回复末尾 `[图:名称]` 选图，`prompts.extract_chat_meme` 剥离并校验名称，取不到合法名称就不配图
+  - 历史回放：assistant 的 `[图:名称]` 会写回历史供模型参考；关闭聊天表情时不回放
+  - 情绪兜底：模型没选时，`_maybe_auto_meme` 用本地 `EMOTION_KEYWORDS` 命中 + 概率/冷却补图，不额外调模型
+  - 碎碎念：随机挑一张，把图片 `desc` 注入 prompt，再存 `meme`
+  - DB：`messages.meme TEXT`，启动时用 `PRAGMA table_info` 检测后 `ALTER TABLE`，幂等迁移旧库
+  - 前端：`GET /api/memes` → `state.memeIndex`；头顶气泡 `.bubble-meme`、聊天 `.msg-meme`、灯箱 `#memeViewer`
+  - 开关在 `config.json` 的 `memes` 段，可独立关闭聊天/碎碎念/情绪兜底，并调概率、冷却、候选数
+- **SenseVoice 语音输入**：
+  - 电脑 `127.0.0.1`：直接 `getUserMedia` + MediaRecorder，录音结束自动识别并发送
+  - 手机 HTTP：浏览器不允许直接开麦，点麦克风会走系统录音/文件选择，上传后识别并发送
+  - 录音最长 30 秒；浏览器解码/重采样为 16 kHz 单声道 PCM16，再 POST `/api/asr`
+  - 录音只在内存识别，不落盘
+
+## 4. 语音输入的关键坑（重点）
+
+**不是网页没有麦克风，而是浏览器只在安全上下文暴露 `navigator.mediaDevices.getUserMedia`：**
+
+- `http://127.0.0.1` / `localhost` / HTTPS → 可以
+- `http://192.168.101.12` 这类局域网 HTTP → `navigator.mediaDevices` 是 `undefined`
+- 之前 OLVtuber 数字人如果是在 localhost 打开的，所以麦克风正常；同一套代码换到局域网 IP 也会被浏览器拦
+
+所以当前实现是两条路：
+
+1. 安全上下文（电脑 localhost）：网页内直接录音
+2. 非安全上下文（手机 HTTP）：用 `<input type="file" accept="audio/*" capture>` 调系统录音/文件选择，再把音频读进来解码上传
+
+**不要在没有 HTTPS 的情况下承诺“手机网页点一下就直接说话”。** 真要手机网页内直接开麦，下一步是 HTTPS（自签/内网 CA/mkcert 等），并注意 iOS 对证书信任的要求。
+
+## 5. 配置与密钥
+
+`config.json`：
+
+- `pet.name` / `pet.persona`：当前默认是 dsh-pet 的“蓝毛小女仆”；用户最初想要“小千”，README 有切换示例，**不要擅自改人设**
+- `llm.model`：`deepseek-flash`；**不要用 `deepseek-pro`**
+- `voice.name`：`zh-CN-XiaoyiNeural`，备用 `zh-CN-XiaoxiaoNeural`
+- `asr.enabled`：语音输入开关
+- `asr.model_path` / `asr.tokens_path`：默认 `models/sensevoice/...`
+- `asr.max_seconds`：默认 30
+- `pet.whisper_interval_sec`：默认 300
+- `memes.enabled`：表情包总开关
+- `memes.chat_enabled` / `memes.whisper_enabled` / `memes.emotion_trigger_enabled`：聊天选图、碎碎念配图、情绪兜底，互相独立
+- `memes.emotion_trigger_chance`：默认 0.4；`memes.cooldown_sec`：默认 15；`memes.max_candidates`：默认 30
+
+`.env`：
+
+- 有 `DEEPSEEK_API_KEY`，不要读取/打印/提交/通过 `/static` 暴露
+- `/static` 只挂载 `web/`，`/assets` 只挂载 `assets/`；不要把项目根目录挂成静态
+- 如果 Key 缺失，不要硬编码，问用户
+
+依赖：
+
+- `edge-tts` **必须 >= 7.4.2**；旧版会因微软 `Sec-MS-GEC` 校验返回 403
+- `sherpa-onnx` 2.0.4 已装在 Anaconda
+- `numpy` 已装
+- `requirements.txt` 已包含这些
+
+## 6. 已验证 / 测试方式
+
+已做过：
+
+- `/api/health`、`/api/bootstrap`、`/api/animations`、`/api/state`、`/api/messages`、`/api/tts`、`/api/asr` 200
+- DeepSeek 真实聊天、动作标记、SQLite 记录
+- 自动碎碎念调度（临时 DB 测试）
+- 表情包单元测试：27 条清单、情绪候选筛选、`[图:名称]` 解析/未知名称剔除、旧库加列迁移；假 LLM 验证聊天显式选图、情绪兜底、碎碎念配图
+- 真实 DeepSeek 聊天 `我今天好累啊，压力好大，呜呜` → 返回 `[图:压力一只大肥鱼]`，存储和界面显示正确
+- 桌面/手机尺寸 Playwright：启动、待机视频、点击、拖拽、聊天、气泡，无 console error
+- 表情 UI 回归：真实碎碎念带图，头顶气泡图片可加载且不超出视口；聊天消息图片可加载；点击打开灯箱、Esc 关闭；测试聊天已清空
+- 双客户端同步：聊天气泡、手动碎碎念、清空记录
+- 语音输入两条路径：
+  - localhost + Chrome 假麦克风 → 录音 → `/api/asr` → 自动发送
+  - LAN HTTP + filechooser 选择 WAV → `/api/asr` → 自动发送
+- `mov` 在 Chrome iPhone 模拟中能加载；**没有在真实 iPhone Safari 上实测**，如果用户反馈 iPhone 问题，需实机验证 HEVC alpha
+
+测试注意：
+
+- 测试产生的聊天记录用 `POST /api/clear` 清掉；当前交接时 DB 是 0 条聊天，只剩 1 条历史 whisper（id 12，无 `meme`）
+- 临时 Playwright 脚本和截图不要留在项目根目录
+- 真实 DeepSeek 请求会消耗额度，别反复狂测
+- 测试 ASR 可用：
+  `C:\Users\uygm2\Project\Ai\Open-LLM-VTuber\models\sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17\test_wavs\zh.wav`
+
+## 7. 已知限制 / 不要做
+
+- **没有鉴权、没有 HTTPS**：用户明确说先不做。只适合局域网，不要做公网端口映射。
+- 手机 HTTP 不能直接开麦；当前是系统录音/文件上传的折中。
+- ASR 是“录一段再识别”，不是实时流式/VAD 打断；30 秒上限，CPU 识别。
+- 多标签页同时打开时，自动朗读可能各念一遍；暂未做“只让一个标签页出声”的选举。
+- 自动碎碎念依赖至少一个页面在轮询；所有页面关闭就不会自己说话。
+- 没有设置面板；表情包靠编辑 `assets/memes/memes.json` 管理，改完要重启。余额/睡觉/壁纸等 dsh-pet 扩展也还没有。
+- 头顶气泡只在聊天/碎碎念/手动触发时出现 15–20 秒，不是常驻；刷新页面不会重放上一句（与 dsh-pet 首拉不重放的约定一致）。
+- 素材来自 dsh-pet：**禁止商用**，公开二创须署名；SenseVoice 模型遵循上游 FunASR/SenseVoice 许可。详见 `ASSETS-NOTICE.md`。
+- 不要删除 `assets/`、`models/`、`data/pet.db`，除非用户明确要求。
+
+## 8. 已经踩过的坑
+
+- `edge-tts` 7.2.8 → 403；升级 7.4.2 解决
+- `deepseek-flash` 给很小的 `max_tokens` 会返回空内容；不要设很小的上限，当前不传 `max_tokens`
+- `service.chat` 的 `busy` 必须在 `finally` 重置，否则第一次聊天后永久“思考中”
+- FastAPI 路由返回 `JSONResponse | dict` 时要加 `response_model=None`
+- `start.ps1` 里环境变量要写 `$env:LOCALAPPDATA`，不是 `$LOCALAPPDATA`
+- PowerShell 写 JSON 容易带 BOM；用 Python 或 `[IO.File]::WriteAllText` 写无 BOM UTF-8
+- 手机 HTTP 下 `navigator.mediaDevices` 为 `undefined`，不要用“网页没写麦克风”解释
+- 静态挂载不要把 `.env` 暴露出去
+- 模型有可能写出不存在或不在清单里的 `[图:名称]`；服务端必须剥掉标记并按清单校验，不能直接使用模型给的名称拼路径
+- 表情包很多时不要把所有描述都塞进 prompt；当前只给 `max_candidates` 张（默认 30），其余靠情绪词筛选
+- SQLite 旧库没有 `meme` 列；迁移必须用 `PRAGMA table_info` 判断后再 `ALTER TABLE`，不能假设全新库
+
+## 9. 可选的下一步
+
+用户还没指定下一步，以下只是候选，**只做用户明确指定的**：
+
+1. 加 HTTPS（自签/内网 CA/mkcert），让手机网页内直接开麦
+2. 把人设切换成“小千”（改 `config.json`，不是改代码）
+3. ASR 改成流式/VAD，或加“识别后先填输入框、不自动发送”的开关
+4. 加登录/鉴权
+5. 设置面板、表情包管理/批量导入、余额/睡觉/壁纸等扩展
+6. 真实 iPhone/iPad 实机测试 `.mov` 和麦克风
+7. UI/性能/手机端细节打磨
+
+## 10. 交接工作方式
+
+1. 先读 `README.md`、`config.json`、`app.py`、`backend/asr.py`、`web/index.html`、`web/app.js` 的相关段落。
+2. 先复述你理解的现状和计划，再动手；不要大改/重写已有架构。
+3. 改前端记得 bump `?v=`；改配置/版本记得同步 `config.json`、`backend/__init__.py`、`app.py` 的版本信息。
+4. 改完先跑 `/api/health`，再做浏览器回归；测试完清聊天记录、删临时脚本。
+5. 不要打印 `.env`、API Key；不要把 Key 写进日志/前端。
+6. 用户是中文用户，默认用中文回答。

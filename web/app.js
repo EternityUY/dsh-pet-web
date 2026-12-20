@@ -1,0 +1,2338 @@
+/* dsh-pet-web — a small LAN web pet.
+ *
+ * The host side keeps the persona, memory and action markers.  This file is
+ * deliberately plain ES modules: no build step, no framework, no CDN.
+ */
+
+const els = {
+  app: document.getElementById("app"),
+  stage: document.getElementById("stage"),
+  pet: document.getElementById("pet"),
+  petMedia: document.getElementById("petMedia"),
+  petLoading: document.getElementById("petLoading"),
+  petError: document.getElementById("petError"),
+  videoA: document.getElementById("videoA"),
+  videoB: document.getElementById("videoB"),
+  bubble: document.getElementById("bubble"),
+  bubbleMeme: document.getElementById("bubbleMeme"),
+  bubbleText: document.getElementById("bubbleText"),
+  bubbleSpeak: document.getElementById("bubbleSpeak"),
+  bubbles: document.getElementById("bubbles"),
+  petName: document.getElementById("petName"),
+  appName: document.getElementById("appName"),
+  status: document.getElementById("status"),
+  statusText: document.getElementById("statusText"),
+  soundBtn: document.getElementById("soundBtn"),
+  soundIcon: document.getElementById("soundIcon"),
+  chatPanel: document.getElementById("chatPanel"),
+  chatList: document.getElementById("chatList"),
+  chatEmpty: document.getElementById("chatEmpty"),
+  chatMeta: document.getElementById("chatMeta"),
+  clearBtn: document.getElementById("clearBtn"),
+  closeChatBtn: document.getElementById("closeChatBtn"),
+  historyBtn: document.getElementById("historyBtn"),
+  chatForm: document.getElementById("chatForm"),
+  chatInput: document.getElementById("chatInput"),
+  sendBtn: document.getElementById("sendBtn"),
+  micBtn: document.getElementById("micBtn"),
+  micFile: document.getElementById("micFile"),
+  actionBtn: document.getElementById("actionBtn"),
+  whisperBtn: document.getElementById("whisperBtn"),
+  toast: document.getElementById("toast"),
+  memeViewer: document.getElementById("memeViewer"),
+  memeViewerImg: document.getElementById("memeViewerImg"),
+  memeViewerClose: document.getElementById("memeViewerClose"),
+  boot: document.getElementById("boot"),
+  bootText: document.getElementById("bootText"),
+};
+
+const SILENT_WAV =
+  "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+
+const prefersReducedMotion = Boolean(
+  window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+);
+
+function safeGet(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* private mode / disabled storage: ignore */
+  }
+}
+
+function makeId() {
+  const values = new Uint32Array(4);
+  try {
+    crypto.getRandomValues(values);
+    return "c-" + Array.from(values, (n) => n.toString(36)).join("");
+  } catch {
+    return "c-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+}
+
+function getClientId() {
+  let id = safeGet("petweb.client");
+  if (!id) {
+    id = makeId();
+    safeSet("petweb.client", id);
+  }
+  return id;
+}
+
+const CLIENT_ID = getClientId();
+
+const state = {
+  boot: null,
+  anim: null,
+  formats: new Set(),
+  messages: [],
+  lastMessageId: 0,
+  serverChatCount: null,
+  serverChatMaxId: null,
+  chatClearSeq: null,
+  seenBubbleId: null,
+  chatOpen: false,
+  sending: false,
+  whispering: false,
+  localBusy: false,
+  busy: false,
+  offline: false,
+  llmAvailable: false,
+  voiceEnabled: false,
+  voiceWhisperEnabled: false,
+  voiceName: "",
+  voiceVolume: 0.95,
+  asrEnabled: false,
+  asrAvailable: false,
+  asrMaxSeconds: 30,
+  micRecording: false,
+  micTranscribing: false,
+  micFallbackHintShown: false,
+  soundEnabled: safeGet("petweb.sound") !== "0",
+  soundUnlocked: false,
+  clickSoundEnabled: true,
+  clickSoundVolume: 0.35,
+  clickSoundUrl: "/assets/sound/click-duck.wav",
+  randomActionEnabled: true,
+  randomActionMin: 25,
+  randomActionMax: 70,
+  randomActionTimer: null,
+  lastRandomAction: null,
+  nextWhisperSec: null,
+  whisperEnabled: true,
+  whisperInterval: 300,
+  petName: "蓝毛小女仆",
+  appName: "大肥鱼 Web 宠物",
+  chatActionEnabled: true,
+  memoryRounds: 10,
+  memeIndex: new Map(),
+  memesEnabled: false,
+  memesChatEnabled: false,
+  polling: false,
+  pollTimer: null,
+  pending: null,
+  isPointerDown: false,
+  currentBubbleText: "",
+  currentBubbleKind: "",
+  bubbleHeight: 0,
+  audioHintShown: false,
+  initial: {
+    idle: "待机呼吸休闲",
+    thinking: "工作状态-思考冒泡",
+    drag: "被鼠标拖拽悬空反馈",
+    impact: "碰撞回应-眩晕扶额",
+    clicks: [],
+    whisper: [],
+    categories: [],
+    actions: [],
+    actionSet: new Set(),
+    allNames: new Set(),
+  },
+};
+
+let renderer = null;
+let petAudio = null;
+let clickAudio = null;
+let speechSeq = 0;
+let speechAbort = null;
+let speechUrl = null;
+let toastTimer = null;
+let bubbleTimer = null;
+let physicsRaf = null;
+const mic = {
+  stream: null,
+  recorder: null,
+  chunks: [],
+  stopTimer: null,
+  cancelled: false,
+  startedAt: 0,
+  abort: null,
+};
+let physics = {
+  active: false,
+  vx: 0,
+  vy: 0,
+  lastTs: 0,
+  startedAt: 0,
+  lastImpactAt: 0,
+};
+
+/* -------------------------------------------------------------------------
+ * Small helpers
+ * ---------------------------------------------------------------------- */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function randInt(min, max) {
+  const lo = Math.ceil(min);
+  const hi = Math.floor(max);
+  return Math.floor(Math.random() * (hi - lo + 1)) + lo;
+}
+
+function formatClock(ts) {
+  const date = new Date(Number(ts) * 1000);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  if (date.toDateString() === now.toDateString()) return `${hh}:${mm}`;
+  const y = date.getFullYear() === now.getFullYear() ? "" : `${date.getFullYear()}/`;
+  return `${y}${date.getMonth() + 1}/${date.getDate()} ${hh}:${mm}`;
+}
+
+function formatCountdown(seconds) {
+  const total = Math.max(0, Math.round(seconds));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  if (m <= 0) return `${s} 秒后`;
+  return `${m} 分 ${String(s).padStart(2, "0")} 秒后`;
+}
+
+function memeUrl(name) {
+  const key = String(name || "").trim();
+  if (!key) return "";
+  const entry = state.memeIndex.get(key);
+  return entry?.url || `/assets/memes/${encodeURIComponent(key)}.png`;
+}
+
+function openMemeViewer(url, alt = "") {
+  if (!url) return;
+  els.memeViewerImg.src = url;
+  els.memeViewerImg.alt = alt;
+  els.memeViewer.hidden = false;
+}
+
+function closeMemeViewer() {
+  if (els.memeViewer.hidden) return;
+  els.memeViewer.hidden = true;
+  els.memeViewerImg.removeAttribute("src");
+  els.memeViewerImg.alt = "";
+}
+
+function prefersMov() {
+  const ua = navigator.userAgent || "";
+  const iOS =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (iOS) return true;
+  const isMac = /Macintosh/i.test(ua);
+  const isSafari =
+    /Safari/i.test(ua) &&
+    !/Chrome|Chromium|CriOS|FxiOS|Edg|OPR/i.test(ua);
+  return isMac && isSafari;
+}
+
+async function fetchJSON(url, options = {}) {
+  const response = await fetch(url, { cache: "no-store", ...options });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.detail || `请求失败（HTTP ${response.status}）`);
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
+  return data;
+}
+
+function showToast(message, type = "info", duration = 3200) {
+  clearTimeout(toastTimer);
+  els.toast.textContent = message;
+  els.toast.classList.toggle("is-error", type === "error");
+  els.toast.classList.add("is-show");
+  toastTimer = setTimeout(() => {
+    els.toast.classList.remove("is-show");
+  }, duration);
+}
+
+function updateStatus() {
+  const busy =
+    state.busy || state.sending || state.whispering || state.micRecording || state.micTranscribing;
+  els.status.classList.toggle("is-busy", busy && !state.offline);
+  els.status.classList.toggle("is-offline", state.offline);
+  if (state.offline) {
+    els.statusText.textContent = "离线";
+    els.status.title = "连接断开，正在重试";
+  } else if (!state.llmAvailable) {
+    els.statusText.textContent = "模型未配置";
+    els.status.title = "请在 .env 配置 DEEPSEEK_API_KEY";
+  } else if (state.micRecording) {
+    els.statusText.textContent = "聆听中…";
+    els.status.title = "正在录音，再点一下麦克风结束";
+  } else if (state.micTranscribing) {
+    els.statusText.textContent = "识别中…";
+    els.status.title = "SenseVoice 正在把语音转成文字";
+  } else if (busy) {
+    els.statusText.textContent = "思考中…";
+    els.status.title = "正在生成回复";
+  } else {
+    els.statusText.textContent = "在线";
+    els.status.title = "服务连接正常";
+  }
+}
+
+function updateSoundUI() {
+  els.soundIcon.textContent = state.soundEnabled ? "🔊" : "🔇";
+  els.soundBtn.title = state.soundEnabled ? "关闭声音" : "开启声音";
+  els.soundBtn.setAttribute("aria-label", state.soundEnabled ? "关闭声音" : "开启声音");
+  els.soundBtn.setAttribute("aria-pressed", String(state.soundEnabled));
+}
+
+function canUseLiveMic() {
+  return Boolean(
+    window.isSecureContext &&
+      navigator.mediaDevices &&
+      navigator.mediaDevices.getUserMedia &&
+      window.MediaRecorder
+  );
+}
+
+function updateMicUI() {
+  if (!els.micBtn) return;
+  els.micBtn.hidden = !state.asrEnabled;
+  els.micBtn.disabled =
+    !state.asrAvailable ||
+    state.micTranscribing ||
+    state.sending ||
+    state.whispering;
+  els.micBtn.classList.toggle("is-recording", state.micRecording);
+  els.micBtn.classList.toggle("is-transcribing", state.micTranscribing);
+  els.micBtn.setAttribute("aria-pressed", String(state.micRecording));
+
+  let title = "语音输入";
+  if (state.micRecording) {
+    title = "点击结束录音";
+  } else if (state.micTranscribing) {
+    title = "正在识别…";
+  } else if (!state.asrAvailable) {
+    title = "语音识别未就绪";
+  } else if (canUseLiveMic()) {
+    title = "点击说话";
+  } else {
+    title = "录音上传（当前 HTTP 页面不能直接开麦）";
+  }
+  els.micBtn.title = title;
+  els.micBtn.setAttribute("aria-label", title);
+}
+
+function updateChatMeta() {
+  if (!els.chatMeta) return;
+  const total = state.serverChatCount ?? state.messages.length;
+  els.chatMeta.textContent = total > 0 ? `共 ${total} 条` : "";
+}
+
+function updateWhisperTitle() {
+  if (!state.whisperEnabled) {
+    els.whisperBtn.title = "自动碎碎念已关闭";
+    return;
+  }
+  if (!state.llmAvailable) {
+    els.whisperBtn.title = "模型未配置";
+    return;
+  }
+  if (typeof state.nextWhisperSec === "number") {
+    els.whisperBtn.title = `下次自动碎碎念约 ${formatCountdown(state.nextWhisperSec)}`;
+  } else {
+    els.whisperBtn.title = "让她随口说一句";
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * Audio
+ * ---------------------------------------------------------------------- */
+function ensureAudioObjects() {
+  if (!petAudio) {
+    petAudio = new Audio();
+    petAudio.preload = "auto";
+  }
+  if (!clickAudio) {
+    clickAudio = new Audio(state.clickSoundUrl);
+    clickAudio.preload = "auto";
+  }
+  clickAudio.volume = clamp(state.clickSoundVolume, 0, 1);
+}
+
+function onUserGesture() {
+  unlockAudio();
+  if (renderer) renderer.resumeVideo();
+}
+
+function unlockAudio() {
+  if (state.soundUnlocked || !state.soundEnabled) return;
+  ensureAudioObjects();
+  state.soundUnlocked = true;
+  try {
+    if (petAudio.paused) {
+      petAudio.src = SILENT_WAV;
+      petAudio.volume = 0.001;
+      const promise = petAudio.play();
+      if (promise && promise.catch) {
+        promise.catch(() => {
+          state.soundUnlocked = false;
+        });
+      }
+    }
+  } catch {
+    state.soundUnlocked = false;
+  }
+}
+
+function cleanupSpeech() {
+  if (!petAudio) return;
+  petAudio.onended = null;
+  petAudio.onerror = null;
+  try {
+    petAudio.pause();
+  } catch {
+    /* ignore */
+  }
+  if (speechUrl) {
+    URL.revokeObjectURL(speechUrl);
+    speechUrl = null;
+  }
+  try {
+    petAudio.removeAttribute("src");
+    petAudio.load();
+  } catch {
+    /* ignore */
+  }
+  if ("speechSynthesis" in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function stopSpeech() {
+  speechSeq += 1;
+  if (speechAbort) {
+    speechAbort.abort();
+    speechAbort = null;
+  }
+  const hasAudio = petAudio && petAudio.src.startsWith("blob:");
+  if (hasAudio) {
+    cleanupSpeech();
+  } else {
+    if ("speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function fallbackSpeech(text) {
+  if (!("speechSynthesis" in window)) return;
+  try {
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "zh-CN";
+    utterance.rate = 1.05;
+    utterance.pitch = 1.12;
+    utterance.volume = clamp(state.voiceVolume, 0, 1);
+    const voices = window.speechSynthesis.getVoices();
+    const chinese =
+      voices.find((voice) => /^zh/i.test(voice.lang) && /Xiaoyi|Xiaoxiao|Yaoyao/i.test(voice.name)) ||
+      voices.find((voice) => /^zh/i.test(voice.lang));
+    if (chinese) utterance.voice = chinese;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  } catch (error) {
+    console.warn("browser speech failed", error);
+  }
+}
+
+async function speakText(text, { force = false } = {}) {
+  if (!state.voiceEnabled || !text || !text.trim()) return;
+  if (!force && !state.soundEnabled) return;
+  ensureAudioObjects();
+  stopSpeech();
+  const seq = ++speechSeq;
+  const controller = new AbortController();
+  speechAbort = controller;
+  const url = new URL("/api/tts", window.location.origin);
+  url.searchParams.set("text", text);
+  if (state.voiceName) url.searchParams.set("voice", state.voiceName);
+
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (seq !== speechSeq) return;
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.detail || `语音合成失败（HTTP ${response.status}）`);
+    }
+    const blob = await response.blob();
+    if (seq !== speechSeq) return;
+    speechUrl = URL.createObjectURL(blob);
+    petAudio.src = speechUrl;
+    petAudio.volume = clamp(state.voiceVolume, 0, 1);
+    petAudio.onended = () => {
+      if (seq === speechSeq) cleanupSpeech();
+    };
+    petAudio.onerror = () => {
+      if (seq === speechSeq) {
+        cleanupSpeech();
+        fallbackSpeech(text);
+      }
+    };
+    try {
+      await petAudio.play();
+    } catch (error) {
+      if (seq !== speechSeq || error.name === "AbortError") return;
+      cleanupSpeech();
+      if (error.name === "NotAllowedError" && !state.audioHintShown) {
+        state.audioHintShown = true;
+        showToast("轻点一下 🔊 就能听到声音啦");
+      }
+      fallbackSpeech(text);
+    }
+  } catch (error) {
+    if (error.name === "AbortError" || seq !== speechSeq) return;
+    console.warn("edge-tts failed, trying browser speech", error);
+    fallbackSpeech(text);
+  } finally {
+    if (speechAbort === controller) speechAbort = null;
+  }
+}
+
+function autoSpeakBubble(msg) {
+  if (!msg || !msg.content) return;
+  if (msg.kind === "whisper" && !state.voiceWhisperEnabled) return;
+  if (!state.soundEnabled || !state.voiceEnabled) return;
+  speakText(msg.content);
+}
+
+function speakBubble() {
+  if (state.currentBubbleText) speakText(state.currentBubbleText, { force: true });
+}
+
+function playClickSound() {
+  if (!state.soundEnabled || !state.clickSoundEnabled) return;
+  ensureAudioObjects();
+  if (!clickAudio) return;
+  try {
+    clickAudio.currentTime = 0;
+    clickAudio.volume = clamp(state.clickSoundVolume, 0, 1);
+    const promise = clickAudio.play();
+    if (promise && promise.catch) promise.catch(() => {});
+  } catch {
+    /* ignore */
+  }
+}
+
+function toggleSound() {
+  state.soundEnabled = !state.soundEnabled;
+  safeSet("petweb.sound", state.soundEnabled ? "1" : "0");
+  updateSoundUI();
+  if (!state.soundEnabled) {
+    stopSpeech();
+    showToast("声音已关闭");
+  } else {
+    unlockAudio();
+    showToast("声音已开启");
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * Bootstrap
+ * ---------------------------------------------------------------------- */
+async function loadInitialData() {
+  let lastError = null;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      const [boot, anim, memes] = await Promise.all([
+        fetchJSON("/api/bootstrap"),
+        fetchJSON("/api/animations"),
+        fetchJSON("/api/memes").catch(() => null),
+      ]);
+      return { boot, anim, memes };
+    } catch (error) {
+      lastError = error;
+      els.bootText.textContent = "连接服务中…";
+      await sleep(1000);
+    }
+  }
+  throw lastError || new Error("无法连接服务");
+}
+
+function applyBootstrap(boot, anim, memes) {
+  state.boot = boot;
+  state.anim = anim;
+  state.memeIndex = new Map();
+  const memeList = Array.isArray(memes?.memes) ? memes.memes : [];
+  for (const entry of memeList) {
+    if (entry && entry.name && entry.url) {
+      state.memeIndex.set(entry.name, entry);
+    }
+  }
+  state.memesEnabled = Boolean(memes?.enabled ?? boot.memes?.enabled);
+  state.memesChatEnabled = Boolean(
+    memes?.chat_enabled ?? boot.memes?.chat_enabled
+  );
+  state.formats = new Set([...(boot.formats || []), ...(anim.formats || [])]);
+  state.petName = boot.pet?.name || "蓝毛小女仆";
+  state.appName = boot.app?.name || "大肥鱼 Web 宠物";
+  state.llmAvailable = Boolean(boot.llm?.available);
+  state.voiceEnabled = Boolean(boot.voice?.enabled);
+  state.voiceWhisperEnabled = Boolean(boot.voice?.whisper_enabled);
+  state.voiceName = boot.voice?.name || "";
+  state.voiceVolume = Number(boot.voice?.volume ?? 0.95);
+  state.asrEnabled = Boolean(boot.asr?.enabled);
+  state.asrAvailable = Boolean(boot.asr?.available);
+  state.asrMaxSeconds = Number(boot.asr?.max_seconds ?? 30);
+  state.micRecording = false;
+  state.micTranscribing = false;
+  state.clickSoundEnabled = boot.pet?.click_sound_enabled !== false;
+  state.clickSoundVolume = Number(boot.pet?.click_sound_volume ?? 0.35);
+  state.clickSoundUrl = anim.click_sound || "/assets/sound/click-duck.wav";
+  state.randomActionEnabled = boot.pet?.random_action_enabled !== false;
+  state.randomActionMin = Number(boot.pet?.random_action_min_sec ?? 25);
+  state.randomActionMax = Number(boot.pet?.random_action_max_sec ?? 70);
+  state.whisperEnabled = Boolean(boot.pet?.whisper_enabled);
+  state.whisperInterval = Number(boot.pet?.whisper_interval_sec ?? 300);
+  state.chatActionEnabled = Boolean(boot.pet?.chat_action_enabled);
+  state.memoryRounds = Number(boot.pet?.memory_rounds ?? 10);
+  if (clickAudio) clickAudio.src = state.clickSoundUrl;
+  state.nextWhisperSec =
+    typeof boot.next_whisper_sec === "number" ? boot.next_whisper_sec : null;
+  state.soundEnabled = safeGet("petweb.sound") !== "0";
+  state.soundUnlocked = false;
+
+  const idle = (anim.idle && anim.idle[0]) || "待机呼吸休闲";
+  const thinking = anim.thinking || "工作状态-思考冒泡";
+  const drag = (anim.drag && anim.drag[0]) || "被鼠标拖拽悬空反馈";
+  const impact = (anim.impacts && anim.impacts[0]) || "碰撞回应-眩晕扶额";
+  const clicks = Array.isArray(anim.clicks) ? anim.clicks.slice() : [];
+  const whisper = Array.isArray(anim.whisper) ? anim.whisper.slice() : [];
+  const categories = Array.isArray(anim.categories) ? anim.categories.slice() : [];
+  const actions = Array.isArray(anim.actions) ? anim.actions.slice() : [];
+  const actionSet = new Set(actions);
+  const allNames = new Set();
+  for (const name of [idle, thinking, drag, impact, ...clicks, ...whisper, ...actions]) {
+    if (name) allNames.add(name);
+  }
+  for (const category of categories) {
+    for (const name of category.actions || []) allNames.add(name);
+  }
+  state.initial = {
+    idle,
+    thinking,
+    drag,
+    impact,
+    clicks,
+    whisper,
+    categories,
+    actions,
+    actionSet,
+    allNames,
+  };
+
+  const messages = Array.isArray(boot.messages) ? boot.messages.slice(-200) : [];
+  messages.sort((a, b) => Number(a.id) - Number(b.id));
+  state.messages = messages;
+  state.lastMessageId = messages.length
+    ? Number(messages[messages.length - 1].id) || 0
+    : 0;
+  state.serverChatCount = null;
+  state.serverChatMaxId = null;
+  state.chatClearSeq =
+    boot.chat_clear_seq === undefined ? null : Number(boot.chat_clear_seq);
+  state.seenBubbleId =
+    boot.latest_bubble_id === undefined ? null : boot.latest_bubble_id;
+  state.currentBubbleText = "";
+  state.currentBubbleKind = "";
+  state.isPointerDown = false;
+  state.pending = null;
+  state.sending = false;
+  state.whispering = false;
+  state.localBusy = false;
+  state.offline = false;
+
+  document.title = `${state.petName} · ${state.appName}`;
+  els.petName.textContent = state.petName;
+  els.appName.textContent = state.appName;
+  els.chatInput.placeholder = `和${state.petName}说点什么…`;
+  els.pet.setAttribute("aria-label", `桌宠${state.petName}`);
+  document.body.classList.toggle("no-voice", !state.voiceEnabled);
+  updateSoundUI();
+  updateMicUI();
+  updateStatus();
+  updateWhisperTitle();
+  updateChatMeta();
+}
+
+function setupBackgroundBubbles() {
+  if (!els.bubbles) return;
+  if (prefersReducedMotion) return;
+  const count = 24;
+  for (let i = 0; i < count; i += 1) {
+    const bubble = document.createElement("span");
+    bubble.className = "bg-bubble";
+    const size = randInt(4, 16);
+    bubble.style.width = `${size}px`;
+    bubble.style.height = `${size}px`;
+    bubble.style.left = `${randInt(0, 100)}%`;
+    bubble.style.animationDuration = `${randInt(13, 30)}s`;
+    bubble.style.animationDelay = `${-randInt(0, 30)}s`;
+    bubble.style.setProperty("--drift", `${randInt(-28, 28)}px`);
+    els.bubbles.appendChild(bubble);
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * Pet renderer
+ * ---------------------------------------------------------------------- */
+class PetRenderer {
+  constructor() {
+    this.pet = els.pet;
+    this.stage = els.stage;
+    this.videos = [els.videoA, els.videoB];
+    this.activeIndex = 0;
+    this.inactiveIndex = 1;
+    this.requestId = 0;
+    this.loadChain = Promise.resolve();
+    this.op = 0;
+    this.seq = 0;
+    this.mode = "idle";
+    this.currentClipName = null;
+    this.endedCleanup = null;
+    this.pendingAction = null;
+    this.position = null;
+    this.stageW = 0;
+    this.stageH = 0;
+    this.petW = 0;
+    this.petH = 0;
+    this.initialized = false;
+    this.resizeObserver = null;
+    this.tapTimer = null;
+    this.formats = state.formats;
+    this.ext = this.pickFormat();
+    this.idleName = state.initial.idle;
+    this.thinkingName = state.initial.thinking;
+    this.dragName = state.initial.drag;
+    this.impactName = state.initial.impact;
+    this.clickNames = state.initial.clicks;
+    this.whisperNames = state.initial.whisper;
+    this.actionNames = state.initial.actionSet;
+    this.allNames = state.initial.allNames;
+
+    for (const video of this.videos) {
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = "auto";
+      video.setAttribute("muted", "");
+      video.setAttribute("playsinline", "");
+      video.addEventListener("ended", () => {
+        /* ended is handled per-clip via armEnded */
+      });
+    }
+    this.videos[0].classList.add("is-active");
+    this.videos[1].classList.remove("is-active");
+  }
+
+  pickFormat() {
+    const hasWebm = this.formats.has("webm");
+    const hasMov = this.formats.has("mov");
+    if (prefersMov() && hasMov) return "mov";
+    if (hasWebm) return "webm";
+    if (hasMov) return "mov";
+    return null;
+  }
+
+  urlFor(name, ext = this.ext) {
+    return `/assets/${ext}/${encodeURIComponent(name)}.${ext}`;
+  }
+
+  hasClip(name) {
+    return Boolean(name) && this.allNames.has(name);
+  }
+
+  hasChatAction(name) {
+    return Boolean(name) && this.actionNames.has(name);
+  }
+
+  setupPosition() {
+    this.stageW = this.stage.clientWidth;
+    this.stageH = this.stage.clientHeight;
+    this.petW = this.pet.offsetWidth;
+    this.petH = this.pet.offsetHeight;
+    if (!this.position) {
+      this.position = {
+        x: this.stageW / 2,
+        y: this.stageH - this.petH / 2 - 12,
+      };
+    }
+    this.clampPosition();
+    this.applyPosition();
+    this.initialized = true;
+  }
+
+  clampPosition() {
+    if (!this.position) return;
+    const halfW = this.petW / 2;
+    const halfH = this.petH / 2;
+    if (this.stageW <= this.petW) {
+      this.position.x = this.stageW / 2;
+    } else {
+      this.position.x = clamp(this.position.x, halfW, this.stageW - halfW);
+    }
+    if (this.stageH <= this.petH) {
+      this.position.y = this.stageH / 2;
+    } else {
+      this.position.y = clamp(this.position.y, halfH, this.stageH - halfH);
+    }
+  }
+
+  applyPosition() {
+    if (!this.position) return;
+    this.pet.style.left = `${this.position.x}px`;
+    this.pet.style.top = `${this.position.y}px`;
+    this.updateBubbleSide();
+  }
+
+  setPosition(x, y) {
+    if (!this.position) return;
+    this.position.x = x;
+    this.position.y = y;
+    this.clampPosition();
+    this.applyPosition();
+  }
+
+  updateBubbleSide() {
+    if (!this.position) return;
+    const petTop = this.position.y - this.petH / 2;
+    const needed = (state.bubbleHeight || 120) + 20;
+    els.bubble.classList.toggle("is-below", petTop < needed);
+  }
+
+  handleResize() {
+    if (!this.initialized) return;
+    const oldStageH = this.stageH;
+    const oldPetH = this.petH;
+    const wasAtBottom =
+      this.mode !== "drag" &&
+      this.position &&
+      this.position.y >= oldStageH - oldPetH / 2 - 22;
+    this.stageW = this.stage.clientWidth;
+    this.stageH = this.stage.clientHeight;
+    this.petW = this.pet.offsetWidth;
+    this.petH = this.pet.offsetHeight;
+    if (!this.position) return;
+    if (!els.bubble.hidden) {
+      state.bubbleHeight = els.bubble.offsetHeight || state.bubbleHeight;
+    }
+    if (wasAtBottom) {
+      this.position.y = this.stageH - this.petH / 2 - 12;
+    }
+    this.clampPosition();
+    this.applyPosition();
+  }
+
+  async start() {
+    if (!this.ext) {
+      els.petLoading.hidden = true;
+      els.petError.hidden = false;
+      els.petError.textContent = "没有找到动画素材";
+      return false;
+    }
+    this.setupPosition();
+    if ("ResizeObserver" in window) {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(this.stage);
+      this.resizeObserver.observe(this.pet);
+    } else {
+      window.addEventListener("resize", () => this.handleResize());
+    }
+    const ok = await this.playClip(this.idleName, { loop: true, initial: true });
+    if (!ok) {
+      els.petLoading.hidden = true;
+      els.petError.hidden = false;
+      return false;
+    }
+    els.petLoading.hidden = true;
+    els.petError.hidden = true;
+    return true;
+  }
+
+  playClip(name, { loop = false, once = false, onEnded = null, initial = false } = {}) {
+    const requestId = ++this.requestId;
+    const run = async () => {
+      if (requestId !== this.requestId) return false;
+      return this._playClip(name, { loop, once, onEnded, requestId, initial });
+    };
+    const promise = this.loadChain.then(run, run);
+    this.loadChain = promise.catch(() => false);
+    return promise;
+  }
+
+  async _playClip(name, { loop, once, onEnded, requestId, initial }) {
+    if (!this.hasClip(name) || !this.ext) return false;
+    this.clearEnded();
+    const video = this.videos[this.inactiveIndex];
+    const ext = this.ext;
+    let loaded = false;
+    try {
+      await this.loadInto(video, name, ext);
+      loaded = true;
+    } catch (error) {
+      if (requestId !== this.requestId) return false;
+      if (ext === "mov" && this.formats.has("webm")) {
+        try {
+          await this.loadInto(video, name, "webm");
+          loaded = true;
+        } catch (error2) {
+          console.warn("animation failed in mov and webm", name, error, error2);
+        }
+      } else if (ext === "webm" && this.formats.has("mov")) {
+        try {
+          await this.loadInto(video, name, "mov");
+          loaded = true;
+        } catch (error2) {
+          console.warn("animation failed in webm and mov", name, error, error2);
+        }
+      } else {
+        console.warn("animation failed to load", name, error);
+      }
+    }
+    if (!loaded || requestId !== this.requestId) {
+      if (initial) els.petLoading.hidden = true;
+      return false;
+    }
+
+    const previous = this.videos[this.activeIndex];
+    video.loop = Boolean(loop);
+    video.classList.add("is-active");
+    previous.classList.remove("is-active");
+    this.activeIndex = this.inactiveIndex;
+    this.inactiveIndex = 1 - this.activeIndex;
+    this.currentClipName = name;
+    this.seq += 1;
+    try {
+      video.currentTime = 0;
+    } catch {
+      /* ignore */
+    }
+    try {
+      await video.play();
+    } catch (error) {
+      if (requestId !== this.requestId) return false;
+      console.warn("video play failed", name, error);
+    }
+    if (requestId !== this.requestId) return false;
+    if (once) this.armEnded(video, requestId, name, onEnded);
+    if (initial) els.petLoading.hidden = true;
+    els.petError.hidden = true;
+    return true;
+  }
+
+  loadInto(video, name, ext) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+      const onReady = () => finish(null);
+      const onError = () => finish(new Error("video load error"));
+      const cleanup = () => {
+        video.removeEventListener("loadeddata", onReady);
+        video.removeEventListener("error", onError);
+        if (timer) clearTimeout(timer);
+      };
+      const finish = (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve();
+      };
+      video.addEventListener("loadeddata", onReady);
+      video.addEventListener("error", onError);
+      timer = setTimeout(() => finish(new Error("video load timeout")), 12000);
+      video.classList.remove("is-active");
+      video.src = this.urlFor(name, ext);
+      video.load();
+    });
+  }
+
+  armEnded(video, requestId, name, onEnded) {
+    this.clearEnded();
+    let fired = false;
+    const finish = () => {
+      if (fired) return;
+      fired = true;
+      this.clearEnded();
+      if (requestId !== this.requestId) return;
+      if (this.currentClipName !== name) return;
+      if (typeof onEnded === "function") onEnded();
+    };
+    const onEndedEvent = () => finish();
+    video.addEventListener("ended", onEndedEvent);
+    let duration = Number(video.duration);
+    if (!Number.isFinite(duration) || duration <= 0.2) duration = 6;
+    const timer = setTimeout(finish, Math.max(900, duration * 1000 + 700));
+    this.endedCleanup = () => {
+      video.removeEventListener("ended", onEndedEvent);
+      clearTimeout(timer);
+      this.endedCleanup = null;
+    };
+  }
+
+  clearEnded() {
+    if (this.endedCleanup) {
+      const cleanup = this.endedCleanup;
+      this.endedCleanup = null;
+      cleanup();
+    }
+  }
+
+  async playIdle() {
+    if (this.mode === "drag") return;
+    const op = ++this.op;
+    this.mode = "idle";
+    const ok = await this.playClip(this.idleName, { loop: true });
+    if (op !== this.op) return;
+    if (!ok) {
+      els.petError.hidden = false;
+    }
+  }
+
+  async playThinking() {
+    if (this.mode === "drag") return;
+    const op = ++this.op;
+    this.mode = "thinking";
+    const ok = await this.playClip(this.thinkingName, { loop: true });
+    if (op !== this.op) return;
+    if (!ok) {
+      this.mode = "idle";
+      this.playIdle();
+    }
+  }
+
+  async playAction(name, { source = "action" } = {}) {
+    if (!this.hasClip(name)) {
+      this.playIdle();
+      return false;
+    }
+    if (this.mode === "drag") {
+      this.pendingAction = name;
+      return false;
+    }
+    const op = ++this.op;
+    this.mode = "action";
+    const ok = await this.playClip(name, {
+      once: true,
+      onEnded: () => {
+        if (op !== this.op) return;
+        if (this.mode !== "action") return;
+        this.mode = "idle";
+        this.playIdle();
+      },
+    });
+    if (op !== this.op) return false;
+    if (!ok) {
+      this.mode = "idle";
+      this.playIdle();
+      return false;
+    }
+    return true;
+  }
+
+  playImpact() {
+    if (this.mode !== "idle") return;
+    this.playAction(this.impactName, { source: "impact" });
+  }
+
+  beginDrag() {
+    this.pendingAction = null;
+    this.op += 1;
+    this.mode = "drag";
+    this.playClip(this.dragName, { loop: true }).catch(() => {});
+  }
+
+  endDrag() {
+    if (this.mode !== "drag") return;
+    const pending = this.pendingAction;
+    this.pendingAction = null;
+    this.mode = "idle";
+    if (pending) {
+      this.playAction(pending, { source: "pending" });
+    } else {
+      this.playIdle();
+    }
+  }
+
+  resumeVideo() {
+    const video = this.videos[this.activeIndex];
+    if (!video || video.readyState < 2) return;
+    if (video.paused) {
+      const promise = video.play();
+      if (promise && promise.catch) promise.catch(() => {});
+    }
+  }
+
+  tapBounce() {
+    els.petMedia.classList.remove("is-tapped");
+    void els.petMedia.offsetWidth;
+    els.petMedia.classList.add("is-tapped");
+    clearTimeout(this.tapTimer);
+    this.tapTimer = setTimeout(() => {
+      els.petMedia.classList.remove("is-tapped");
+    }, 320);
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * Physics and pointer interaction
+ * ---------------------------------------------------------------------- */
+function rendererBounds() {
+  if (!renderer || !renderer.position) return null;
+  const halfW = renderer.petW / 2;
+  const halfH = renderer.petH / 2;
+  return {
+    minX: renderer.stageW <= renderer.petW ? renderer.stageW / 2 : halfW,
+    maxX: renderer.stageW <= renderer.petW ? renderer.stageW / 2 : renderer.stageW - halfW,
+    minY: renderer.stageH <= renderer.petH ? renderer.stageH / 2 : halfH,
+    maxY: renderer.stageH <= renderer.petH ? renderer.stageH / 2 : renderer.stageH - halfH,
+  };
+}
+
+function stopPhysics() {
+  physics.active = false;
+  physics.vx = 0;
+  physics.vy = 0;
+  if (physicsRaf) {
+    cancelAnimationFrame(physicsRaf);
+    physicsRaf = null;
+  }
+}
+
+function startPhysics(vx, vy) {
+  if (!renderer || !renderer.position) return;
+  const bounds = rendererBounds();
+  if (!bounds) return;
+  const atFloor = renderer.position.y >= bounds.maxY - 0.5;
+  if (atFloor && Math.hypot(vx, vy) < 40) return;
+  physics.active = true;
+  physics.vx = clamp(vx, -2400, 2400);
+  physics.vy = clamp(vy, -2400, 2400);
+  physics.lastTs = 0;
+  physics.startedAt = performance.now();
+  if (!physicsRaf) {
+    physicsRaf = requestAnimationFrame(physicsFrame);
+  }
+}
+
+function physicsFrame(timestamp) {
+  if (!physics.active || !renderer || !renderer.position) {
+    physicsRaf = null;
+    return;
+  }
+  if (!physics.lastTs) physics.lastTs = timestamp;
+  const dt = Math.min(0.033, Math.max(0.001, (timestamp - physics.lastTs) / 1000));
+  physics.lastTs = timestamp;
+  const bounds = rendererBounds();
+  if (!bounds) {
+    stopPhysics();
+    return;
+  }
+  const p = renderer.position;
+  physics.vy += 2100 * dt;
+  physics.vx *= Math.pow(0.995, dt * 60);
+  p.x += physics.vx * dt;
+  p.y += physics.vy * dt;
+
+  let collided = false;
+  let impactSpeed = 0;
+  if (p.x < bounds.minX) {
+    p.x = bounds.minX;
+    physics.vx = Math.abs(physics.vx) * 0.62;
+    collided = true;
+  } else if (p.x > bounds.maxX) {
+    p.x = bounds.maxX;
+    physics.vx = -Math.abs(physics.vx) * 0.62;
+    collided = true;
+  }
+  if (p.y < bounds.minY) {
+    p.y = bounds.minY;
+    physics.vy = Math.abs(physics.vy) * 0.5;
+    collided = true;
+  } else if (p.y > bounds.maxY) {
+    p.y = bounds.maxY;
+    impactSpeed = Math.abs(physics.vy);
+    physics.vy = impactSpeed > 80 ? -impactSpeed * 0.48 : 0;
+    physics.vx *= 0.88;
+    collided = true;
+  }
+
+  const atFloor = p.y >= bounds.maxY - 0.5;
+  if (atFloor) {
+    if (Math.abs(physics.vy) < 35) physics.vy = 0;
+    physics.vx *= Math.pow(0.9, dt * 60);
+    if (Math.abs(physics.vx) < 10) physics.vx = 0;
+  }
+
+  if (impactSpeed > 220 && timestamp - physics.lastImpactAt > 700) {
+    physics.lastImpactAt = timestamp;
+    renderer.playImpact();
+    if (navigator.vibrate) {
+      try {
+        navigator.vibrate(8);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  renderer.applyPosition();
+
+  const settled =
+    atFloor &&
+    Math.abs(physics.vx) < 12 &&
+    Math.abs(physics.vy) < 20;
+  const tooLong = timestamp - physics.startedAt > 12000;
+  if (settled || tooLong) {
+    if (tooLong) {
+      renderer.position.y = bounds.maxY;
+      renderer.applyPosition();
+    }
+    physics.active = false;
+    physics.vx = 0;
+    physics.vy = 0;
+    physicsRaf = null;
+    return;
+  }
+  physicsRaf = requestAnimationFrame(physicsFrame);
+}
+
+function setupPetInteraction() {
+  let drag = null;
+
+  const finishPointer = (event, cancelled) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const current = drag;
+    drag = null;
+    state.isPointerDown = false;
+    els.pet.classList.remove("is-dragging");
+    try {
+      els.pet.releasePointerCapture(event.pointerId);
+    } catch {
+      /* ignore */
+    }
+
+    if (!current.moved) {
+      if (!cancelled) {
+        handlePetClick();
+        startPhysics(0, 0);
+      }
+      return;
+    }
+
+    const now = performance.now();
+    current.samples.push({ x: event.clientX, y: event.clientY, t: now });
+    const recent = current.samples.filter((sample) => now - sample.t <= 130);
+    let vx = 0;
+    let vy = 0;
+    if (recent.length >= 2) {
+      const first = recent[0];
+      const last = recent[recent.length - 1];
+      const dt = Math.max(0.012, (last.t - first.t) / 1000);
+      vx = (last.x - first.x) / dt;
+      vy = (last.y - first.y) / dt;
+    }
+    if (cancelled) {
+      vx = 0;
+      vy = 0;
+    }
+    renderer.endDrag();
+    startPhysics(vx * 0.9, vy * 0.9);
+  };
+
+  els.pet.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (event.target.closest("#bubble")) return;
+    if (drag) return;
+    event.preventDefault();
+    unlockAudio();
+    stopPhysics();
+    drag = {
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startPetX: renderer.position.x,
+      startPetY: renderer.position.y,
+      moved: false,
+      samples: [{ x: event.clientX, y: event.clientY, t: performance.now() }],
+    };
+    state.isPointerDown = true;
+    try {
+      els.pet.setPointerCapture(event.pointerId);
+    } catch {
+      /* ignore */
+    }
+  });
+
+  els.pet.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const dx = event.clientX - drag.startClientX;
+    const dy = event.clientY - drag.startClientY;
+    if (!drag.moved) {
+      if (Math.hypot(dx, dy) < 7) return;
+      drag.moved = true;
+      els.pet.classList.add("is-dragging");
+      renderer.beginDrag();
+    }
+    event.preventDefault();
+    renderer.setPosition(drag.startPetX + dx, drag.startPetY + dy);
+    drag.samples.push({ x: event.clientX, y: event.clientY, t: performance.now() });
+    if (drag.samples.length > 8) drag.samples.shift();
+  });
+
+  els.pet.addEventListener("pointerup", (event) => {
+    finishPointer(event, false);
+  });
+  els.pet.addEventListener("pointercancel", (event) => {
+    finishPointer(event, true);
+  });
+  els.pet.addEventListener("contextmenu", (event) => event.preventDefault());
+  window.addEventListener("blur", () => {
+    if (!drag) return;
+    const current = drag;
+    drag = null;
+    state.isPointerDown = false;
+    els.pet.classList.remove("is-dragging");
+    try {
+      els.pet.releasePointerCapture(current.pointerId);
+    } catch {
+      /* ignore */
+    }
+    renderer.endDrag();
+    startPhysics(0, 0);
+  });
+}
+
+function handlePetClick() {
+  unlockAudio();
+  playClickSound();
+  if (renderer) renderer.tapBounce();
+  if (!renderer) return;
+  const clicks = state.initial.clicks;
+  if (!clicks.length) return;
+  let name = clicks[Math.floor(Math.random() * clicks.length)];
+  if (clicks.length > 1 && name === state.lastClickAction) {
+    name = clicks[(clicks.indexOf(name) + 1) % clicks.length];
+  }
+  state.lastClickAction = name;
+  renderer.playAction(name, { source: "click" });
+}
+
+/* -------------------------------------------------------------------------
+ * Random actions
+ * ---------------------------------------------------------------------- */
+function pickRandomAction() {
+  const categories = state.initial.categories.filter(
+    (category) => Array.isArray(category.actions) && category.actions.length
+  );
+  if (!categories.length) return null;
+  const total = categories.reduce(
+    (sum, category) => sum + Math.max(1, Number(category.weight) || 1),
+    0
+  );
+  let roll = Math.random() * total;
+  let chosen = categories[categories.length - 1];
+  for (const category of categories) {
+    roll -= Math.max(1, Number(category.weight) || 1);
+    if (roll <= 0) {
+      chosen = category;
+      break;
+    }
+  }
+  const names = (chosen.actions || []).filter((name) => renderer.hasClip(name));
+  if (!names.length) return null;
+  let name = names[Math.floor(Math.random() * names.length)];
+  if (names.length > 1 && name === state.lastRandomAction) {
+    name = names[(names.indexOf(name) + 1) % names.length];
+  }
+  state.lastRandomAction = name;
+  return name;
+}
+
+function triggerRandomAction({ silent = false } = {}) {
+  if (!renderer) return;
+  if (renderer.mode === "drag") return;
+  if (state.sending || state.whispering) {
+    if (!silent) showToast("她正在想事情，稍等一下");
+    return;
+  }
+  const name = pickRandomAction();
+  if (!name) {
+    if (!silent) showToast("还没有可用的动作素材");
+    return;
+  }
+  renderer.playAction(name, { source: "random" });
+}
+
+function scheduleRandomAction(delayMs) {
+  clearTimeout(state.randomActionTimer);
+  state.randomActionTimer = null;
+  if (!state.randomActionEnabled || !state.initial.categories.length) return;
+  if (document.hidden) return;
+  const min = Math.max(3, state.randomActionMin);
+  const max = Math.max(min, state.randomActionMax);
+  const wait = delayMs ?? randInt(min, max) * 1000;
+  state.randomActionTimer = setTimeout(() => {
+    if (!document.hidden && renderer && renderer.mode === "idle" && !physics.active) {
+      if (!state.sending && !state.whispering && !state.busy) {
+        triggerRandomAction({ silent: true });
+      }
+    }
+    scheduleRandomAction();
+  }, wait);
+}
+
+/* -------------------------------------------------------------------------
+ * Messages and bubbles
+ * ---------------------------------------------------------------------- */
+function isNearBottom() {
+  return (
+    els.chatList.scrollHeight - els.chatList.scrollTop - els.chatList.clientHeight < 90
+  );
+}
+
+function scrollChatToBottom(force = false) {
+  if (!state.chatOpen) return;
+  if (!force && !isNearBottom()) return;
+  requestAnimationFrame(() => {
+    els.chatList.scrollTop = els.chatList.scrollHeight;
+  });
+}
+
+function makeMessageElement(msg, { pending = false } = {}) {
+  const row = document.createElement("div");
+  row.className = `msg ${msg.role}${pending ? " is-pending" : ""}`;
+  if (msg.id) row.dataset.id = String(msg.id);
+  const inner = document.createElement("div");
+  inner.className = "msg-inner";
+  const text = document.createElement("div");
+  text.className = "msg-text";
+  text.textContent = msg.content || "";
+  const foot = document.createElement("div");
+  foot.className = "msg-foot";
+
+  let memeButton = null;
+  if (msg.role === "assistant" && msg.meme) {
+    const url = memeUrl(msg.meme);
+    memeButton = document.createElement("button");
+    memeButton.type = "button";
+    memeButton.className = "msg-meme-btn";
+    memeButton.title = "查看表情包大图";
+    memeButton.setAttribute("aria-label", `查看表情包：${msg.meme}`);
+    const img = document.createElement("img");
+    img.className = "msg-meme";
+    img.src = url;
+    img.alt = msg.meme;
+    img.loading = "lazy";
+    img.addEventListener("error", () => {
+      memeButton.hidden = true;
+    });
+    memeButton.appendChild(img);
+    memeButton.addEventListener("click", () => openMemeViewer(url, msg.meme));
+  }
+
+  if (msg.role === "assistant" && !pending) {
+    const replay = document.createElement("button");
+    replay.type = "button";
+    replay.className = "replay-btn";
+    replay.title = "再念一遍";
+    replay.setAttribute("aria-label", "再念一遍");
+    replay.textContent = "🔊";
+    replay.addEventListener("click", () => {
+      speakText(msg.content, { force: true });
+    });
+    foot.appendChild(replay);
+  }
+
+  const time = document.createElement("time");
+  if (pending) {
+    time.textContent = "发送中…";
+  } else {
+    const ts = Number(msg.created_at) || Date.now() / 1000;
+    time.dateTime = new Date(ts * 1000).toISOString();
+    time.textContent = formatClock(ts);
+    time.title = new Date(ts * 1000).toLocaleString("zh-CN");
+  }
+  foot.appendChild(time);
+  inner.appendChild(text);
+  if (memeButton) inner.appendChild(memeButton);
+  inner.appendChild(foot);
+  row.appendChild(inner);
+  return row;
+}
+
+function appendMessageToUI(msg, { pending = false } = {}) {
+  const element = makeMessageElement(msg, { pending });
+  if (els.chatEmpty.parentNode === els.chatList) {
+    els.chatEmpty.remove();
+  }
+  els.chatEmpty.hidden = true;
+  // Keep confirmed messages in id order; the optimistic pending message stays last.
+  let inserted = false;
+  if (msg.id) {
+    const children = els.chatList.querySelectorAll(".msg[data-id]");
+    for (const child of children) {
+      if (Number(child.dataset.id) > Number(msg.id)) {
+        els.chatList.insertBefore(element, child);
+        inserted = true;
+        break;
+      }
+    }
+  }
+  if (!inserted) {
+    if (state.pending?.element && state.pending.element.parentNode === els.chatList) {
+      els.chatList.insertBefore(element, state.pending.element);
+    } else {
+      els.chatList.appendChild(element);
+    }
+  }
+  return element;
+}
+
+function updateEmptyChat() {
+  const hasContent = state.messages.length > 0 || Boolean(state.pending?.element);
+  els.chatEmpty.hidden = hasContent;
+  if (!hasContent) {
+    if (els.chatEmpty.parentNode !== els.chatList) {
+      els.chatList.appendChild(els.chatEmpty);
+    }
+  } else if (els.chatEmpty.parentNode === els.chatList) {
+    els.chatEmpty.remove();
+  }
+}
+
+function renderAllMessages() {
+  els.chatList.replaceChildren();
+  const sorted = state.messages.slice().sort((a, b) => Number(a.id) - Number(b.id));
+  if (!sorted.length && !state.pending?.element) {
+    els.chatList.appendChild(els.chatEmpty);
+    els.chatEmpty.hidden = false;
+  } else {
+    els.chatEmpty.hidden = true;
+    for (const msg of sorted) {
+      els.chatList.appendChild(makeMessageElement(msg));
+    }
+    if (state.pending?.element) {
+      els.chatList.appendChild(state.pending.element);
+    }
+  }
+  updateChatMeta();
+}
+
+function addMessage(msg, { forceScroll = false } = {}) {
+  if (!msg || !Number(msg.id)) return false;
+  if (state.messages.some((existing) => Number(existing.id) === Number(msg.id))) {
+    return false;
+  }
+  const wasNearBottom = isNearBottom();
+  if (
+    state.pending &&
+    msg.role === "user" &&
+    msg.content === state.pending.text
+  ) {
+    removePendingElement();
+  }
+  state.messages.push(msg);
+  state.messages.sort((a, b) => Number(a.id) - Number(b.id));
+  state.lastMessageId = Math.max(state.lastMessageId, Number(msg.id));
+  appendMessageToUI(msg);
+  updateChatMeta();
+  if (state.chatOpen && (forceScroll || wasNearBottom)) {
+    scrollChatToBottom(true);
+  }
+  return true;
+}
+
+function removePendingElement() {
+  if (!state.pending) return;
+  if (state.pending.element && state.pending.element.parentNode) {
+    state.pending.element.remove();
+  }
+  state.pending = null;
+  updateEmptyChat();
+}
+
+function syncBubbleHeight() {
+  state.bubbleHeight = els.bubble.offsetHeight || 0;
+  renderer?.updateBubbleSide();
+}
+
+function setBubbleMeme(name) {
+  const key = String(name || "").trim();
+  els.bubbleMeme.onload = null;
+  els.bubbleMeme.onerror = null;
+  if (!key) {
+    els.bubbleMeme.hidden = true;
+    els.bubbleMeme.removeAttribute("src");
+    els.bubbleMeme.alt = "";
+    els.bubble.classList.remove("has-meme");
+    return;
+  }
+  els.bubble.classList.add("has-meme");
+  els.bubbleMeme.onload = syncBubbleHeight;
+  els.bubbleMeme.onerror = () => {
+    els.bubbleMeme.hidden = true;
+    els.bubble.classList.remove("has-meme");
+    syncBubbleHeight();
+  };
+  els.bubbleMeme.alt = key;
+  els.bubbleMeme.src = memeUrl(key);
+  els.bubbleMeme.hidden = false;
+}
+
+function showBubble(msg) {
+  if (!msg) return;
+  state.currentBubbleText = msg.content || "";
+  state.currentBubbleKind = msg.kind || "chat";
+  setBubbleMeme(msg.meme);
+  els.bubbleText.textContent = state.currentBubbleText;
+  els.bubble.classList.toggle("is-whisper", msg.kind === "whisper");
+  els.bubble.hidden = false;
+  els.bubble.style.animation = "none";
+  void els.bubble.offsetWidth;
+  els.bubble.style.animation = "";
+  syncBubbleHeight();
+  clearTimeout(bubbleTimer);
+  bubbleTimer = setTimeout(() => {
+    hideBubble();
+  }, msg.kind === "whisper" ? 15000 : 20000);
+}
+
+function hideBubble() {
+  clearTimeout(bubbleTimer);
+  els.bubble.hidden = true;
+  state.currentBubbleText = "";
+  state.currentBubbleKind = "";
+}
+
+function handleIncomingBubble(msg, { source = "state" } = {}) {
+  if (!msg || !Number(msg.id)) return false;
+  if (Number(msg.id) === Number(state.seenBubbleId)) return false;
+  state.seenBubbleId = Number(msg.id);
+  showBubble(msg);
+  if (msg.action && renderer?.hasClip(msg.action)) {
+    renderer.playAction(msg.action, { source });
+  } else if (renderer) {
+    renderer.playIdle();
+  }
+  if (msg.kind === "whisper") {
+    autoSpeakBubble(msg);
+  }
+  return true;
+}
+
+/* -------------------------------------------------------------------------
+ * Chat
+ * ---------------------------------------------------------------------- */
+function updateChatOpenState(open) {
+  state.chatOpen = open;
+  els.chatPanel.hidden = !open;
+  const label = els.historyBtn.querySelector("span");
+  if (label) label.textContent = open ? "收起记录" : "对话记录";
+  els.historyBtn.classList.toggle("is-open", open);
+  if (open) {
+    requestAnimationFrame(() => scrollChatToBottom(true));
+  }
+}
+
+function openChat() {
+  if (!state.chatOpen) updateChatOpenState(true);
+}
+
+function closeChat() {
+  if (state.chatOpen) updateChatOpenState(false);
+}
+
+function toggleChat() {
+  updateChatOpenState(!state.chatOpen);
+}
+
+/* -------------------------------------------------------------------------
+ * Voice input
+ * ---------------------------------------------------------------------- */
+function pickRecordingMime() {
+  if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return "";
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/mp4",
+    "audio/ogg;codecs=opus",
+  ];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+}
+
+function stopMicTracks() {
+  if (!mic.stream) return;
+  for (const track of mic.stream.getTracks()) {
+    try {
+      track.stop();
+    } catch {
+      /* already stopped */
+    }
+  }
+  mic.stream = null;
+}
+
+function clearMicTimer() {
+  if (mic.stopTimer) {
+    clearTimeout(mic.stopTimer);
+    mic.stopTimer = null;
+  }
+}
+
+async function startMicRecording() {
+  if (state.micRecording || state.micTranscribing) return;
+  state.micRecording = true;
+  state.micTranscribing = false;
+  mic.chunks = [];
+  mic.cancelled = false;
+  mic.startedAt = Date.now();
+  mic.recorder = null;
+  updateMicUI();
+  updateStatus();
+  showToast("我在听，再点一下麦克风结束", "info", 2400);
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    if (!state.micRecording) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    mic.stream = stream;
+    const mime = pickRecordingMime();
+    let recorder;
+    try {
+      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    } catch {
+      recorder = new MediaRecorder(stream);
+    }
+    mic.recorder = recorder;
+    recorder.addEventListener("dataavailable", (event) => {
+      if (event.data && event.data.size) mic.chunks.push(event.data);
+    });
+    recorder.addEventListener(
+      "stop",
+      () => {
+        stopMicTracks();
+        clearMicTimer();
+        mic.recorder = null;
+        const chunks = mic.chunks.slice();
+        mic.chunks = [];
+        const cancelled = mic.cancelled;
+        mic.cancelled = false;
+        state.micRecording = false;
+        updateMicUI();
+        updateStatus();
+        if (cancelled) return;
+        if (!chunks.length) {
+          showToast("没录到声音，再试一次吧", "error", 3600);
+          return;
+        }
+        const type = recorder.mimeType || mime || "audio/webm";
+        void transcribeAudioBlob(new Blob(chunks, { type }));
+      },
+      { once: true }
+    );
+    recorder.start(250);
+    const limitMs = Math.max(5, state.asrMaxSeconds) * 1000;
+    mic.stopTimer = setTimeout(() => {
+      if (state.micRecording) stopMicRecording(true);
+    }, limitMs);
+  } catch (error) {
+    state.micRecording = false;
+    stopMicTracks();
+    clearMicTimer();
+    mic.recorder = null;
+    updateMicUI();
+    updateStatus();
+    if (error.name === "NotAllowedError" || error.name === "SecurityError") {
+      showToast("麦克风权限没开，允许后再点一次麦克风", "error", 4200);
+    } else if (error.name === "NotFoundError") {
+      showToast("没有找到麦克风设备", "error", 4200);
+    } else {
+      showToast("麦克风打不开，可以先打字聊", "error", 4200);
+    }
+  }
+}
+
+function stopMicRecording(auto = false) {
+  if (!state.micRecording) return;
+  state.micRecording = false;
+  clearMicTimer();
+  updateMicUI();
+  updateStatus();
+  const recorder = mic.recorder;
+  if (recorder && recorder.state !== "inactive") {
+    try {
+      recorder.stop();
+    } catch {
+      stopMicTracks();
+    }
+  } else {
+    stopMicTracks();
+    mic.chunks = [];
+  }
+  if (!auto) showToast("听到了，正在识别…", "info", 1800);
+}
+
+function cancelMicRecording(silent = false) {
+  mic.cancelled = true;
+  clearMicTimer();
+  if (state.micRecording) {
+    state.micRecording = false;
+    const recorder = mic.recorder;
+    if (recorder && recorder.state !== "inactive") {
+      try {
+        recorder.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+    stopMicTracks();
+    mic.chunks = [];
+  }
+  if (state.micTranscribing) {
+    state.micTranscribing = false;
+    if (mic.abort) mic.abort.abort();
+  }
+  updateMicUI();
+  updateStatus();
+  if (!silent) showToast("录音已取消");
+}
+
+function onMicClick() {
+  if (state.micTranscribing) return;
+  if (state.micRecording) {
+    stopMicRecording();
+    return;
+  }
+  if (!state.asrEnabled || !state.asrAvailable) {
+    showToast("语音识别还没准备好，先用文字聊吧", "error", 4200);
+    return;
+  }
+  if (state.sending || state.whispering) {
+    showToast("等她说完这句再开口吧");
+    return;
+  }
+  stopSpeech();
+  unlockAudio();
+  if (canUseLiveMic()) {
+    void startMicRecording();
+    return;
+  }
+  if (!state.micFallbackHintShown) {
+    state.micFallbackHintShown = true;
+    showToast(
+      "这个 HTTP 页面不能直接开麦克风；已打开系统录音/文件选择。电脑用 127.0.0.1 可以直接说话",
+      "info",
+      6500
+    );
+  }
+  els.micFile.value = "";
+  els.micFile.click();
+}
+
+function onMicFileChange() {
+  const file = els.micFile.files && els.micFile.files[0];
+  els.micFile.value = "";
+  if (!file) return;
+  if (!state.asrAvailable) {
+    showToast("语音识别还没准备好", "error", 3600);
+    return;
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    showToast("这个音频文件太大了", "error", 3600);
+    return;
+  }
+  void transcribeAudioBlob(file);
+}
+
+async function decodeAudioToPcm16k(blob) {
+  const buffer = await blob.arrayBuffer();
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) throw new Error("这个浏览器不支持音频解码");
+  const context = new AudioContextClass();
+  let decoded;
+  try {
+    decoded = await new Promise((resolve, reject) => {
+      const maybe = context.decodeAudioData(buffer.slice(0), resolve, reject);
+      if (maybe && typeof maybe.then === "function") maybe.then(resolve, reject);
+    });
+  } finally {
+    try {
+      await context.close();
+    } catch {
+      /* already closed */
+    }
+  }
+  if (!decoded || !decoded.duration) throw new Error("这个音频读不出来");
+  if (decoded.duration > state.asrMaxSeconds + 1) {
+    throw new Error(`录音太长了，最多 ${state.asrMaxSeconds} 秒`);
+  }
+
+  const OfflineContextClass =
+    window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (!OfflineContextClass) throw new Error("这个浏览器不支持音频重采样");
+  const frames = Math.max(1, Math.ceil(decoded.duration * 16000));
+  const offline = new OfflineContextClass(1, frames, 16000);
+  const source = offline.createBufferSource();
+  source.buffer = decoded;
+  source.connect(offline.destination);
+  source.start(0);
+  const rendered = await offline.startRendering();
+  const channel = rendered.getChannelData(0);
+  const pcm = new Int16Array(channel.length);
+  for (let i = 0; i < channel.length; i += 1) {
+    const sample = Math.max(-1, Math.min(1, channel[i]));
+    pcm[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  }
+  return pcm;
+}
+
+async function transcribeAudioBlob(blob) {
+  if (!blob || blob.size < 600) {
+    showToast("录音太短了，再说一次吧", "error", 3600);
+    return;
+  }
+  if (state.micTranscribing) return;
+  state.micTranscribing = true;
+  updateMicUI();
+  updateStatus();
+  let timeout = null;
+  try {
+    const pcm = await decodeAudioToPcm16k(blob);
+    if (pcm.length < 1600) {
+      showToast("录音太短了，再说一次吧", "error", 3600);
+      return;
+    }
+    mic.abort = new AbortController();
+    timeout = setTimeout(() => mic.abort?.abort(), 45000);
+    const response = await fetch("/api/asr", {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: pcm.buffer,
+      signal: mic.abort.signal,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.detail || `识别失败（HTTP ${response.status}）`);
+    }
+    const text = String(data.text || "").trim();
+    if (!text) throw new Error("没听清，再说一次吧");
+    state.micTranscribing = false;
+    updateMicUI();
+    updateStatus();
+    els.chatInput.value = text;
+    showToast("听到了，正在发送…", "info", 1600);
+    await sendChat();
+  } catch (error) {
+    if (error.name === "AbortError") {
+      if (!mic.cancelled) showToast("识别太久了，再试一次吧", "error", 3600);
+    } else {
+      showToast(error.message || "语音识别失败了，再试一次吧", "error", 4200);
+    }
+  } finally {
+    if (timeout) clearTimeout(timeout);
+    mic.abort = null;
+    state.micTranscribing = false;
+    updateMicUI();
+    updateStatus();
+  }
+}
+
+async function sendChat() {
+  if (state.sending || state.whispering) return;
+  const text = els.chatInput.value.trim();
+  if (!text) {
+    showToast("先说点什么吧");
+    return;
+  }
+  if (!state.llmAvailable) {
+    showToast("模型还没配置好，请检查 .env 里的 DEEPSEEK_API_KEY", "error", 4500);
+    return;
+  }
+  if (state.micRecording) cancelMicRecording(true);
+  unlockAudio();
+  stopSpeech();
+  state.sending = true;
+  state.localBusy = true;
+  els.sendBtn.disabled = true;
+  updateMicUI();
+  updateStatus();
+  els.chatInput.value = "";
+  const pendingElement = makeMessageElement(
+    { role: "user", content: text, id: 0 },
+    { pending: true }
+  );
+  state.pending = { text, element: pendingElement };
+  if (els.chatEmpty.parentNode === els.chatList) els.chatEmpty.remove();
+  els.chatEmpty.hidden = true;
+  els.chatList.appendChild(pendingElement);
+  updateEmptyChat();
+  scrollChatToBottom(true);
+  renderer?.playThinking();
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 220000);
+  try {
+    const response = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, client_id: CLIENT_ID }),
+      signal: controller.signal,
+    });
+    const data = await response.json().catch(() => ({}));
+    const wasNearBottom = isNearBottom();
+    removePendingElement();
+    if (!response.ok) {
+      if (data.user) addMessage(data.user, { forceScroll: true });
+      if (!data.user && !els.chatInput.value.trim()) {
+        els.chatInput.value = text;
+      }
+      if (renderer?.mode === "thinking") renderer.playIdle();
+      showToast(data.detail || "发送失败了，稍后再试试", "error", 4200);
+      return;
+    }
+    if (data.user) addMessage(data.user, { forceScroll: true });
+    if (data.assistant) {
+      addMessage(data.assistant, { forceScroll: true });
+      handleIncomingBubble(data.assistant, { source: "response" });
+      if (state.voiceEnabled && state.soundEnabled) {
+        speakText(data.assistant.content);
+      }
+    }
+    if (renderer?.mode === "thinking") renderer.playIdle();
+    updateChatMeta();
+    if (state.chatOpen && (wasNearBottom || data.user || data.assistant)) {
+      scrollChatToBottom(true);
+    }
+  } catch (error) {
+    removePendingElement();
+    if (!els.chatInput.value.trim()) els.chatInput.value = text;
+    if (renderer?.mode === "thinking") renderer.playIdle();
+    if (error.name === "AbortError") {
+      showToast("等太久了，先休息一下再试吧", "error", 4200);
+    } else {
+      showToast("网络出错了，请检查服务是否还在运行", "error", 4200);
+    }
+  } finally {
+    clearTimeout(timeout);
+    state.sending = false;
+    state.localBusy = false;
+    els.sendBtn.disabled = false;
+    updateMicUI();
+    updateStatus();
+    updateChatMeta();
+  }
+}
+
+async function triggerWhisper() {
+  if (state.whispering || state.sending) {
+    showToast("等她把手头的事做完吧");
+    return;
+  }
+  if (!state.llmAvailable) {
+    showToast("模型还没配置好，请检查 .env 里的 DEEPSEEK_API_KEY", "error", 4500);
+    return;
+  }
+  if (state.micRecording) cancelMicRecording(true);
+  unlockAudio();
+  stopSpeech();
+  state.whispering = true;
+  state.localBusy = true;
+  els.whisperBtn.disabled = true;
+  updateMicUI();
+  updateStatus();
+  renderer?.playThinking();
+  try {
+    const data = await fetchJSON("/api/whisper", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_id: CLIENT_ID }),
+    });
+    if (data.message) {
+      const displayed = handleIncomingBubble(data.message, { source: "response" });
+      if (!displayed && renderer?.mode === "thinking") renderer.playIdle();
+    }
+  } catch (error) {
+    if (renderer?.mode === "thinking") renderer.playIdle();
+    showToast(error.message || "碎碎念失败了", "error", 4200);
+  } finally {
+    state.whispering = false;
+    state.localBusy = false;
+    els.whisperBtn.disabled = false;
+    updateMicUI();
+    updateStatus();
+  }
+}
+
+async function clearChat() {
+  if (state.sending || state.whispering) {
+    showToast("等她把手头的事做完再清空吧");
+    return;
+  }
+  if (!state.messages.length) {
+    showToast("还没有对话记录");
+    return;
+  }
+  if (!window.confirm("清空所有对话记录？")) return;
+  try {
+    const data = await fetchJSON("/api/clear", { method: "POST" });
+    state.messages = [];
+    state.lastMessageId = 0;
+    state.serverChatCount = 0;
+    state.serverChatMaxId = 0;
+    state.seenBubbleId = null;
+    if (data.chat_clear_seq !== undefined) {
+      state.chatClearSeq = Number(data.chat_clear_seq);
+    }
+    removePendingElement();
+    hideBubble();
+    stopSpeech();
+    renderAllMessages();
+    els.chatList.scrollTop = 0;
+    updateWhisperTitle();
+    showToast("对话记录已清空");
+  } catch (error) {
+    showToast(error.message || "清空失败", "error", 4200);
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * Polling
+ * ---------------------------------------------------------------------- */
+async function pollState() {
+  const data = await fetchJSON(
+    `/api/state?client_id=${encodeURIComponent(CLIENT_ID)}`
+  );
+  if (state.offline) {
+    state.offline = false;
+    showToast("已重新连接到服务");
+  }
+  const wasBusy = state.busy;
+  state.busy = Boolean(data.busy);
+  state.nextWhisperSec =
+    typeof data.next_whisper_sec === "number" ? data.next_whisper_sec : null;
+  updateStatus();
+  updateWhisperTitle();
+
+  const seq = Number(data.chat_clear_seq ?? 0);
+  if (state.chatClearSeq === null) {
+    state.chatClearSeq = seq;
+  } else if (seq !== state.chatClearSeq) {
+    state.chatClearSeq = seq;
+    state.messages = [];
+    state.lastMessageId = 0;
+    state.seenBubbleId = null;
+    hideBubble();
+    stopSpeech();
+    removePendingElement();
+    await reloadMessages();
+    showToast("对话记录已在其他设备清空");
+  }
+
+  state.serverChatCount = Number(data.chat_count ?? 0);
+  state.serverChatMaxId = Number(data.chat_max_id ?? 0);
+  updateChatMeta();
+
+  if (data.latest_bubble && Number(data.latest_bubble.id) !== Number(state.seenBubbleId)) {
+    handleIncomingBubble(data.latest_bubble, { source: "state" });
+  } else if (
+    state.busy &&
+    !wasBusy &&
+    !state.localBusy &&
+    renderer?.mode === "idle"
+  ) {
+    renderer.playThinking();
+  }
+  if (
+    !state.busy &&
+    wasBusy &&
+    !state.localBusy &&
+    renderer?.mode === "thinking"
+  ) {
+    renderer.playIdle();
+  }
+  updateStatus();
+}
+
+async function pollMessages() {
+  const data = await fetchJSON(
+    `/api/messages?after_id=${state.lastMessageId}&limit=200`
+  );
+  const messages = Array.isArray(data.messages) ? data.messages : [];
+  if (!messages.length) return;
+  const wasNearBottom = isNearBottom();
+  for (const msg of messages) {
+    addMessage(msg);
+  }
+  updateChatMeta();
+  if (state.chatOpen && wasNearBottom) scrollChatToBottom(true);
+}
+
+async function reloadMessages() {
+  const data = await fetchJSON("/api/messages?limit=200");
+  const messages = Array.isArray(data.messages) ? data.messages : [];
+  messages.sort((a, b) => Number(a.id) - Number(b.id));
+  state.messages = messages;
+  state.lastMessageId = messages.length
+    ? Number(messages[messages.length - 1].id) || 0
+    : 0;
+  renderAllMessages();
+  if (state.chatOpen) scrollChatToBottom(true);
+}
+
+function schedulePoll(delayMs = 2000) {
+  clearTimeout(state.pollTimer);
+  state.pollTimer = setTimeout(pollOnce, delayMs);
+}
+
+async function pollOnce() {
+  if (state.polling) {
+    schedulePoll(300);
+    return;
+  }
+  state.polling = true;
+  try {
+    await pollState();
+    await pollMessages();
+  } catch (error) {
+    console.warn("poll failed", error);
+    state.offline = true;
+    updateStatus();
+  } finally {
+    state.polling = false;
+    schedulePoll(2000);
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * UI and init
+ * ---------------------------------------------------------------------- */
+function setupUI() {
+  els.chatForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    sendChat();
+  });
+  els.actionBtn.addEventListener("click", () => triggerRandomAction());
+  els.whisperBtn.addEventListener("click", triggerWhisper);
+  els.historyBtn.addEventListener("click", toggleChat);
+  els.closeChatBtn.addEventListener("click", closeChat);
+  els.clearBtn.addEventListener("click", clearChat);
+  els.soundBtn.addEventListener("click", toggleSound);
+  els.bubbleSpeak.addEventListener("click", speakBubble);
+  els.micBtn.addEventListener("click", onMicClick);
+  els.micFile.addEventListener("change", onMicFileChange);
+  els.memeViewer.addEventListener("click", (event) => {
+    if (event.target === els.memeViewer) closeMemeViewer();
+  });
+  els.memeViewerClose.addEventListener("click", closeMemeViewer);
+  window.addEventListener("pagehide", () => cancelMicRecording(true));
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!els.memeViewer.hidden) {
+      closeMemeViewer();
+    } else if (state.chatOpen) {
+      closeChat();
+    }
+  });
+  window.addEventListener("pointerdown", onUserGesture, { capture: true, passive: true });
+  window.addEventListener("keydown", onUserGesture, { capture: true });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      cancelMicRecording(true);
+      clearTimeout(state.randomActionTimer);
+      state.randomActionTimer = null;
+    } else {
+      renderer?.resumeVideo();
+      schedulePoll(150);
+      scheduleRandomAction(randInt(5, 10) * 1000);
+    }
+  });
+}
+
+async function init() {
+  ensureAudioObjects();
+  updateSoundUI();
+  updateMicUI();
+  updateStatus();
+  els.bootText.textContent = "叫醒大肥鱼…";
+  setupBackgroundBubbles();
+  try {
+    const { boot, anim, memes } = await loadInitialData();
+    applyBootstrap(boot, anim, memes);
+    renderer = new PetRenderer();
+    setupUI();
+    setupPetInteraction();
+    renderAllMessages();
+    updateChatMeta();
+    updateWhisperTitle();
+    const startPromise = renderer.start();
+    await Promise.race([startPromise, sleep(6000)]);
+    els.boot.classList.add("is-done");
+    setTimeout(() => {
+      els.boot.hidden = true;
+    }, 420);
+    if (!state.llmAvailable) {
+      showToast("模型还没配置好：请检查 .env 里的 DEEPSEEK_API_KEY", "error", 6000);
+    } else if (state.asrEnabled && !state.asrAvailable) {
+      showToast("语音识别模型没装好，先用文字聊；检查 models/sensevoice", "error", 6000);
+    }
+    scheduleRandomAction();
+    schedulePoll(250);
+  } catch (error) {
+    console.error(error);
+    els.bootText.textContent =
+      "连接服务失败，请确认服务已启动，然后刷新页面";
+  }
+}
+
+init();

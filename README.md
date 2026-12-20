@@ -1,0 +1,208 @@
+# 大肥鱼 Web 宠物 · dsh-pet-web
+
+把 `dsh-pet` 的透明动画宠物搬进了浏览器，做成一个可以在局域网里用手机、平板、电脑一起玩的 Web 服务。
+
+- 115 个透明动画：待机呼吸、点击反应、拖拽悬空、碰撞眩晕、随机小动作、思考、碎碎念
+- 可拖拽、可抛起，会重力下落和轻轻弹跳
+- 接 DeepSeek，聊天有 SQLite 长期记忆
+- 会自己定时“碎碎念”，也可以手动点 `💭 碎碎念`
+- **表情包**：27 张 dsh-pet 原版表情，按情绪配图；头顶气泡和聊天记录都会显示，聊天里的图片可以点开看大图
+- Edge TTS 中文语音；失败时自动退回浏览器 `speechSynthesis`
+- **SenseVoice 语音输入**：电脑本机可直接开麦说话；手机 HTTP 页面走系统录音/音频文件上传
+- 多设备同步：一台设备发消息，其他设备也会看到气泡和聊天记录
+- 纯 FastAPI + 原生 HTML/CSS/JS，无 Node 构建步骤
+
+## 启动
+
+### 1. 安装依赖
+
+本机已使用 Anaconda 的 Python 跑通：
+
+```powershell
+C:\Users\uygm2\Anaconda3\python.exe -m pip install -r requirements.txt
+```
+
+> `edge-tts` 需要 **7.4.2 或更新版本**。旧版会因微软的 `Sec-MS-GEC` 校验返回 403。
+
+语音识别使用 `sherpa-onnx` + SenseVoice。本地模型放在 `models/sensevoice/`（`model.int8.onnx` 约 228 MB）。为了控制仓库体积，**Git 仓库不提交这个 ONNX 文件**（`.gitignore` 已忽略），新克隆的项目需要从 Open-LLM-VTuber 的 `models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/` 复制 `model.int8.onnx` 过来；`tokens.txt` 和 `LICENSE` 已随仓库提供。
+
+### 2. 配置模型 Key
+
+复制 `.env.example` 为 `.env`，填入 DeepSeek Key：
+
+```ini
+DEEPSEEK_API_KEY=sk-你的key
+```
+
+Key 只保存在服务端，不会下发给浏览器；`/static` 只挂载 `web/` 目录。
+
+### 3. 启动
+
+双击 `start.bat`，或在项目目录执行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
+```
+
+启动成功后终端会打印：
+
+```text
+本机打开        http://127.0.0.1:8765/
+手机/平板打开   http://192.168.101.12:8765/
+```
+
+手机和电脑连同一个 Wi-Fi，直接打开第二个地址即可。IP 以你启动时横幅里的实际地址为准；如果换了网络，IP 会变。
+
+Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（专用/公用都勾上）。本机已经给 `Anaconda3\python.exe` 放行过 **Public** 入站。
+
+## 语音输入怎么用
+
+麦克风按钮在输入框右边。
+
+- **电脑本机** `http://127.0.0.1:8765/`：属于浏览器认可的“安全上下文”，点麦克风会直接申请麦克风权限。允许后开始录音，再点一下结束；SenseVoice 转成文字后会自动发送。
+- **手机/平板** `http://192.168.101.12:8765/`：这是 HTTP 局域网地址，浏览器会禁用 `navigator.mediaDevices.getUserMedia`，所以网页不能直接开麦。点麦克风会打开系统录音/文件选择（不同手机界面不一样），录一段或选一个音频文件，上传后同样会转文字并自动发送。
+- 录音最长 30 秒，服务端用 CPU 识别；第一次启动会加载模型，约 2 秒。
+- 如果要在手机浏览器里“点一下就直接说话”，需要 HTTPS；等后面把 TLS 加上即可。当前 HTTP 方案只是用系统录音上传绕过限制。
+
+## 换成人设“小千”
+
+默认人设是 dsh-pet 自带的蓝发小女仆。想换成你之前定的傲娇猫娘“小千”，只改 `config.json` 的 `pet` 段，不用改代码：
+
+```json
+"pet": {
+  "name": "小千",
+  "persona": "你是主人电脑里的二次元傲娇猫娘，名字叫小千。说话自然、短短一句，偶尔嘴硬但很黏主人；不要提你是 AI。",
+  "memory_rounds": 10
+}
+```
+
+改完重启服务。`memory_rounds` 是带给模型的历史轮数；聊天记录本身会一直留在 `data/pet.db` 里。
+
+## 表情包
+
+原版 27 张表情已经放在 `assets/memes/`，并在 `assets/memes/memes.json` 里登记。头顶气泡和聊天消息都会显示表情包；聊天里的图点一下可以看大图。
+
+选图有三条路：
+
+1. **聊天**：模型看到候选清单后，在回复末尾写 `[图:名称]`。服务端校验名称、剥掉标记，把图片名存进消息的 `meme` 字段。
+2. **情绪兜底**：模型没选时，如果用户消息或回复命中 `backend/memes.py` 里的情绪关键词，会按配置概率再补一张；默认概率 40%，冷却 15 秒，不额外调用模型。
+3. **碎碎念**：随机挑一张，把画面描述告诉模型，让这句话贴合图片。
+
+新增表情：
+
+1. 把 PNG 放进 `assets/memes/`，文件名和清单里的 `file` 一致。
+2. 在 `assets/memes/memes.json` 的 `memes` 数组里加一条：
+
+```json
+{
+  "name": "无语",
+  "file": "无语.png",
+  "desc": "画面描述，给模型看",
+  "emotions": ["无语", "敷衍"],
+  "weight": 1.0
+}
+```
+
+3. 重启服务。
+
+表情包很多时不会一次全塞给模型：有情绪命中时按关键词筛出最相关的 `max_candidates` 张（默认 30），没命中时按 `weight` 取前 30 张，再由模型选。所以 `desc` 写短一点、`emotions` 写准一点最重要。`name` 必须唯一，模型靠它回传；`file` 可以省略，默认是 `<name>.png`。清单也兼容 dsh-pet 的 `名称 -> 描述` 映射写法。
+
+新情绪也可以不改代码：在 `memes.json` 顶层加 `emotion_keywords`，例如清单里已经预置了 `"害羞": ["害羞", "脸红", "不好意思", "别看我"]`；以后哪张图的 `emotions` 写了 `"害羞"`，这些词就会参与筛选。内置情绪词仍在 `backend/memes.py` 的 `EMOTION_KEYWORDS`。
+
+`config.json` 的 `memes` 段可以单独关掉聊天选图、碎碎念配图或情绪兜底，也可以调概率、冷却和候选数量。
+
+## 常用配置
+
+`config.json`：
+
+| 字段 | 说明 |
+| --- | --- |
+| `server.host` / `server.port` | 默认 `0.0.0.0:8765`，手机访问必须保持 `0.0.0.0` |
+| `pet.name` / `pet.persona` | 宠物名字和人设 |
+| `pet.whisper_enabled` | 是否自动碎碎念 |
+| `pet.whisper_interval_sec` | 自动碎碎念间隔，默认 300 秒 |
+| `pet.random_action_min_sec/max_sec` | 随机小动作间隔 |
+| `pet.click_sound_enabled/volume` | 点击音效 |
+| `llm.model` | 默认 `deepseek-flash`；不要用 `deepseek-pro` |
+| `voice.enabled` | 总语音开关 |
+| `voice.whisper_enabled` | 碎碎念是否自动朗读 |
+| `voice.name` | 默认 `zh-CN-XiaoyiNeural`，可选 `voices` 列表里的音色 |
+| `asr.enabled` | 语音输入总开关 |
+| `asr.model_path` / `asr.tokens_path` | SenseVoice 模型和词表路径，默认 `models/sensevoice/` |
+| `asr.num_threads` | CPU 识别线程数，默认 2 |
+| `asr.max_seconds` | 单段录音上限，默认 30 秒 |
+| `memes.enabled` | 表情包总开关 |
+| `memes.chat_enabled` | 聊天时是否让模型选表情 |
+| `memes.whisper_enabled` | 碎碎念是否随机配表情 |
+| `memes.emotion_trigger_enabled` | 模型没选时是否按情绪关键词兜底配图 |
+| `memes.emotion_trigger_chance` | 兜底概率，默认 `0.4` |
+| `memes.cooldown_sec` | 兜底冷却秒数，默认 `15` |
+| `memes.max_candidates` | 每次最多给模型看的候选数，默认 `30` |
+
+## 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/health` | 健康检查、模型/语音/语音识别/素材格式 |
+| GET | `/api/bootstrap` | 首屏配置、最近聊天、清空序号 |
+| GET | `/api/animations` | 动画清单、动作池、点击音效 |
+| GET | `/api/memes` | 表情包清单、图片 URL、情绪标签和开关 |
+| GET | `/api/state?client_id=` | 共享气泡、busy、下次碎碎念、聊天数 |
+| GET | `/api/messages?after_id=&limit=` | 增量聊天记录 |
+| POST | `/api/chat` | `{"text":"...","client_id":"..."}` |
+| POST | `/api/asr` | 原始 16 kHz 单声道 int16 PCM，返回 `{"text":"..."}`；前端已处理 webm/mp4/wav 解码 |
+| POST | `/api/whisper` | 手动触发一次碎碎念 |
+| GET | `/api/tts?text=&voice=` | Edge TTS 音频 |
+| POST | `/api/clear` | 清空聊天记录 |
+| GET | `/api/docs` | FastAPI 自带接口文档 |
+
+## 目录
+
+```text
+dsh-pet-web/
+  app.py                 FastAPI 入口、静态文件、启动横幅
+  backend/
+    config.py            config.json + .env
+    prompts.py           人设、时间、动作/表情标记解析
+    animations.py        动画池、动作分类
+    memes.py             表情清单、情绪关键词筛选、随机选图
+    db.py                SQLite 聊天记录 / 清空序号
+    llm.py               DeepSeek OpenAI 兼容客户端
+    tts.py               Edge TTS 缓存、重试、备用音色
+    asr.py               SenseVoice + sherpa-onnx 语音识别
+    service.py           聊天锁、记忆、碎碎念调度、共享状态
+  web/
+    index.html
+    style.css
+    app.js               双 video 交叉淡入、拖拽、重力、聊天、TTS、麦克风
+    manifest.webmanifest
+  models/
+    sensevoice/         SenseVoice tokens + LICENSE；模型 ONNX（约 228 MB）不随 Git 提交
+  assets/
+    webm/                115 个 VP9 alpha 动画（Chrome/Firefox/安卓）
+    mov/                 115 个 HEVC alpha 动画（iPhone/iPad/Safari）
+    sound/ fonts/ logo.png
+    memes/               27 张表情 PNG + memes.json
+  data/
+    pet.db               SQLite（自动创建）
+    tts_cache/           TTS 缓存
+```
+
+## 已知限制
+
+- **没有鉴权和 HTTPS**：同一局域网内谁都能打开、聊天、清空记录。不要做端口映射到公网，等后续再加登录和 TLS。
+- **手机 HTTP 不能直接开麦**：浏览器只在安全上下文（HTTPS 或 localhost）暴露 `getUserMedia`。手机访问 `http://192.168...` 时，页面会改用系统录音/文件选择上传；这是当前 HTTP 限制下的折中。想要手机网页内直接录音，需要后续加 HTTPS。
+- 语音识别是“录一段再识别”，不是实时流式；默认最长 30 秒，CPU 识别，模型约 228 MB。
+- **iPhone/iPad** 使用 `assets/mov` 的 HEVC alpha；Chrome/Firefox/安卓使用 `assets/webm`。Safari 只认 `.mov`，所以两份素材都保留。
+- 同时开多个标签页时，自动朗读可能各念一遍；这是浏览器端行为，暂未做“只让一个标签页出声”的选举。
+- 自动碎碎念只在有页面每 2 秒轮询时触发；关掉所有页面就不会自己说话。
+- 头顶气泡只在聊天、碎碎念或手动触发时出现 15–20 秒，**不是常驻**；刷新页面不会重放上一句。这是为了和 dsh-pet 保持一致。
+- 没有做设置面板；表情包靠编辑 `assets/memes/memes.json` 管理，改完要重启。余额/睡觉/壁纸等 dsh-pet 扩展也还没有。
+- 表情包是静态图片；情绪关键词内置在 `backend/memes.py`，新情绪可以优先在 `memes.json` 顶层的 `emotion_keywords` 里追加，不用改代码；改完清单要重启服务。
+
+## 素材许可
+
+代码参考 `dsh-pet`（MIT）。角色、动画、字体、音效等素材版权归原作者，**禁止商用**；公开二创须署名：
+<https://github.com/PC2005-cloud/dsh-pet>
+
+详见 [ASSETS-NOTICE.md](ASSETS-NOTICE.md)。

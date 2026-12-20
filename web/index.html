@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#08243d">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="大肥鱼">
+  <title>大肥鱼 Web 宠物</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" href="/assets/logo.png">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/style.css?v=0.3.0">
+</head>
+<body>
+  <div id="app">
+    <div class="ocean" aria-hidden="true">
+      <div class="ocean-rays"></div>
+      <div id="bubbles"></div>
+      <div class="ocean-floor"></div>
+    </div>
+
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-logo" src="/assets/logo.png" alt="">
+        <div class="brand-text">
+          <h1 id="petName">蓝毛小女仆</h1>
+          <p id="appName">大肥鱼 Web 宠物</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <div class="status" id="status" title="连接状态">
+          <span class="status-dot"></span>
+          <span id="statusText">在线</span>
+        </div>
+        <button class="icon-btn" id="soundBtn" type="button" title="声音开关" aria-label="声音开关">
+          <span id="soundIcon">🔊</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="stage">
+      <div id="pet" class="pet" aria-label="桌宠大肥鱼">
+        <div class="pet-bubble" id="bubble" hidden>
+          <img class="bubble-meme" id="bubbleMeme" alt="" hidden>
+          <div class="bubble-row">
+            <p id="bubbleText"></p>
+            <button class="bubble-speak" id="bubbleSpeak" type="button" title="再念一遍" aria-label="再念一遍">🔊</button>
+          </div>
+        </div>
+        <div class="pet-shadow" aria-hidden="true"></div>
+        <div class="pet-media" id="petMedia">
+          <video class="pet-video is-active" id="videoA" playsinline muted preload="auto" aria-hidden="true"></video>
+          <video class="pet-video" id="videoB" playsinline muted preload="auto" aria-hidden="true"></video>
+          <div class="pet-loading" id="petLoading" aria-hidden="true">
+            <span></span><span></span><span></span>
+          </div>
+          <div class="pet-error" id="petError" hidden>动画素材加载失败</div>
+        </div>
+      </div>
+
+      <section class="chat-panel" id="chatPanel" hidden aria-label="对话记录">
+        <header class="chat-head">
+          <div class="chat-title">
+            <strong>对话记录</strong>
+            <span id="chatMeta" class="chat-meta"></span>
+          </div>
+          <div class="chat-head-actions">
+            <button id="clearBtn" type="button" title="清空对话记录">清空</button>
+            <button id="closeChatBtn" type="button" title="收起对话记录">收起</button>
+          </div>
+        </header>
+        <div class="chat-list" id="chatList" role="log" aria-live="polite" aria-relevant="additions text">
+          <div class="chat-empty" id="chatEmpty">还没有对话。先在下面说句话吧。</div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="dock" id="dock">
+      <div class="quick-row">
+        <button class="chip" id="actionBtn" type="button" title="随机做一个动作">🎲 <span>动一下</span></button>
+        <button class="chip" id="whisperBtn" type="button" title="让她随口说一句">💭 <span>碎碎念</span></button>
+        <button class="chip" id="historyBtn" type="button" title="查看对话记录">💬 <span>对话记录</span></button>
+      </div>
+      <form class="chat-form" id="chatForm" autocomplete="off">
+        <input id="chatInput" type="text" maxlength="500" placeholder="和蓝毛小女仆说点什么…" aria-label="输入对话" enterkeyhint="send">
+        <button id="micBtn" class="mic-btn" type="button" title="语音输入" aria-label="语音输入" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="2.8" width="6" height="11" rx="3" fill="currentColor"></rect>
+            <path d="M5.6 11.2a6.4 6.4 0 0 0 12.8 0M12 17.6V21M8.8 21h6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path>
+          </svg>
+        </button>
+        <button id="sendBtn" type="submit" title="发送" aria-label="发送">➤</button>
+      </form>
+      <input id="micFile" class="mic-file" type="file" accept="audio/*" capture aria-hidden="true" tabindex="-1">
+    </footer>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <div class="meme-viewer" id="memeViewer" hidden role="dialog" aria-modal="true" aria-label="表情包大图">
+      <button class="meme-viewer-close" id="memeViewerClose" type="button" aria-label="关闭">×</button>
+      <img id="memeViewerImg" alt="">
+    </div>
+
+    <div class="boot" id="boot">
+      <div class="boot-card">
+        <img src="/assets/logo.png" alt="">
+        <p id="bootText">叫醒大肥鱼…</p>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js?v=0.3.0"></script>
+</body>
+</html>
