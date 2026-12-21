@@ -7,6 +7,7 @@ import logging
 import socket
 import sys
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -158,6 +159,23 @@ async def get_memes() -> dict:
 @app.get("/api/state")
 async def get_state(client_id: str | None = Query(default=None)) -> dict:
     return service.state(client_id)
+
+
+@app.get("/api/schedule")
+async def get_schedule(
+    start: date | None = Query(default=None),
+    end: date | None = Query(default=None),
+) -> dict:
+    today = service.schedule.now().date()
+    start_date = start or end or today
+    end_date = end or start or today
+    if end_date < start_date:
+        raise HTTPException(status_code=400, detail="结束日期不能早于开始日期")
+    if (end_date - start_date).days > 7:
+        raise HTTPException(status_code=400, detail="一次最多查看 8 天")
+    data = service.schedule.schedule_snapshot(start_date, end_date)
+    data["ok"] = True
+    return data
 
 
 @app.get("/api/messages")

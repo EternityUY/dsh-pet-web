@@ -11,6 +11,8 @@
 - **SenseVoice 语音输入**：电脑本机可直接开麦说话；手机 HTTP 页面走系统录音/音频文件上传
 - **夜间模式**：到点晚安/早安、全局静音、睡觉动画、夜间打扰小脾气；周末晚起时间独立
 - **日程系统**：事件模板/实例/日志三层、确定性补发、随机事件预案，以及模型日程工具（提醒/固定消息）
+- **日程查看与桌宠小本本**：页面右下角 `📒 日程` 打开只读查看器，可切换昨日/今天/明天/后天；空闲时桌宠会自己翻头顶小本本，固定尺寸、始终在头顶，先看今天再看明天，循环思考动画，悬停或按住会暂停，内部事件字号更小
+- **调试面板**：`🧪 调试` 可手动延迟 5 秒触发“自己翻看日程本”或“自己做个随机动作”
 - 多设备同步：一台设备发消息，其他设备也会看到气泡和聊天记录
 - 纯 FastAPI + 原生 HTML/CSS/JS，无 Node 构建步骤
 
@@ -96,6 +98,10 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 - 用户提醒错过 grace 后在 `schedule.reminder_resend_window_sec` 窗口内生成补发实例，等待页面活跃且未静音时执行。
 - 旧白天碎碎念/随机动作定时器默认保留；将 `schedule.random_events_enabled` 设为 `true` 后启用日程随机事件，并自动停用同类旧定时器，避免双份触发。
 - 模型日程工具默认开启，每天最多创建 `schedule.model_daily_create_limit` 条；`schedule.model_tools_enabled=false` 可关闭。
+- 查看日程：点击页面底部 `📒 日程`（在 `💬 对话记录` 右边）打开只读查看器，按昨日/今天/明天/后天切换。它直接读 `event_occurrences`，系统内部的夜间/静音/维护事件也会显示。
+- 桌宠小本本：旧随机动作定时器会按 `pet.schedule_browse_chance`（默认 `0.18`）随机选择“翻日程”。打开后循环思考动画，先翻今天再翻明天，自动滑一段停一下；鼠标悬停或手指按住会暂停，移开继续，翻完自动收起。日程为空时不会打开。小本本固定宽度 `340px`、高度按窗口 `clamp(120px, 30vh, 240px)`，始终在桌宠上方，内部事件文字更小，列表在固定高度内滚动。
+- 小本本挂在旧随机动作定时器上；如果设置 `schedule.random_events_enabled=true` 后旧定时器被停用，这个自动翻日程也会一起停，手动打开 `📒 日程` 不受影响。
+- 调试：`🧪 调试` 打开调试面板，可手动延迟 5 秒触发“自己翻看日程本”或“自己做个随机动作”；连续点击以最后一次为准，触发失败会提示原因。
 - 回归测试：`python -m unittest discover -s tests`；测试使用临时 SQLite，不会碰 `data/pet.db`。
 
 ## 换成人设“小千”
@@ -226,6 +232,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | `pet.whisper_enabled` | 是否自动碎碎念 |
 | `pet.whisper_interval_sec` | 自动碎碎念间隔，默认 300 秒 |
 | `pet.random_action_min_sec/max_sec` | 随机小动作间隔 |
+| `pet.schedule_browse_chance` | 旧定时器每次随机时选择“翻日程”的概率，默认 `0.18`，`0` 可关闭 |
 | `pet.click_sound_enabled/volume` | 点击音效 |
 | `llm.model` | 默认 `deepseek-flash`；不要用 `deepseek-pro` |
 | `voice.enabled` | 总语音开关 |
@@ -263,6 +270,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | GET | `/api/animations` | 动画清单、动作池、点击音效 |
 | GET | `/api/memes` | 启用模块、完整图片库、模块元数据、图片 URL、情绪标签和开关 |
 | GET | `/api/state?client_id=` | 共享气泡、busy、下次碎碎念、聊天数 |
+| GET | `/api/schedule?start=YYYY-MM-DD&end=YYYY-MM-DD` | 只读日程范围查询，按天分组，包含内部事件；不传日期则查今天 |
 | GET | `/api/messages?after_id=&limit=` | 增量聊天记录 |
 | POST | `/api/chat` | `{"text":"...","client_id":"..."}` |
 | POST | `/api/asr` | 原始 16 kHz 单声道 int16 PCM，返回 `{"text":"..."}`；前端已处理 webm/mp4/wav 解码 |
@@ -320,7 +328,7 @@ dsh-pet-web/
 - 同时开多个标签页时，自动朗读可能各念一遍；这是浏览器端行为，暂未做“只让一个标签页出声”的选举。
 - 自动碎碎念只在有页面每 2 秒轮询时触发；关掉所有页面就不会自己说话。
 - 头顶气泡只在聊天、碎碎念或手动触发时出现 15–20 秒，**不是常驻**；刷新页面不会重放上一句。这是为了和 dsh-pet 保持一致。
-- 没有做设置面板；表情包靠编辑 `config.json` 的 `memes.packs` 选模块、编辑 `assets/memes/packs/<模块>/pack.json` 管理图片，日程/夜间时间也靠编辑配置；改完要重启。日程还没有可视化日历和手动补发入口。
+- 没有做设置面板；表情包靠编辑 `config.json` 的 `memes.packs` 选模块、编辑 `assets/memes/packs/<模块>/pack.json` 管理图片，日程/夜间时间也靠编辑配置；改完要重启。日程现在有只读查看器和小本本，但还没有手动编辑、取消或补发入口。
 - 模型日程工具依赖原生 function calling；当前 DeepSeek 接入已支持，若换成不支持工具调用的 OpenAI 兼容服务，需要另行接受限 JSON 兜底。
 - 表情包是静态图片；情绪关键词内置在 `backend/memes.py`，新情绪可以优先在该模块 `pack.json` 顶层的 `emotion_keywords` 里追加，不用改代码；改完清单要重启服务。
 

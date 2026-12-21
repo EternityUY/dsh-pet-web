@@ -17,6 +17,7 @@
     "random_action_enabled": true,
     "random_action_min_sec": 25,
     "random_action_max_sec": 70,
+    "schedule_browse_chance": 0.18,
     "click_sound_enabled": true,
     "click_sound_volume": 0.35
   },

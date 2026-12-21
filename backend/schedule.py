@@ -142,6 +142,69 @@ class ScheduleEngine:
             "sleeping": bool(self.sleeping),
         }
 
+    def schedule_snapshot(
+        self, start_date: date, end_date: date
+    ) -> dict[str, Any]:
+        """Return read-only schedule events grouped by local date.
+
+        The same data feeds both the human schedule viewer and the pet's
+        idle notebook.  All occurrence types are included, including internal
+        night/mute/maintenance events.
+        """
+
+        start_ts = datetime.combine(start_date, datetime.min.time()).timestamp()
+        end_ts = datetime.combine(
+            end_date + timedelta(days=1), datetime.min.time()
+        ).timestamp()
+        occurrences = self.db.occurrences_between(start_ts, end_ts, limit=500)
+        grouped: dict[str, list[dict[str, Any]]] = {
+            (start_date + timedelta(days=offset)).isoformat(): []
+            for offset in range((end_date - start_date).days + 1)
+        }
+        for item in occurrences:
+            local = str(item.get("scheduled_local") or "")
+            day_key = local[:10]
+            if day_key not in grouped:
+                continue
+            payload = _json_dict(item.get("definition_payload"))
+            text = item.get("prepared_text")
+            if text is None:
+                text = payload.get("text")
+            meme = item.get("prepared_meme") or payload.get("meme")
+            grouped[day_key].append(
+                {
+                    "id": item.get("id"),
+                    "definition_id": item.get("definition_id"),
+                    "occurrence_key": item.get("occurrence_key"),
+                    "date": day_key,
+                    "time": local[11:16],
+                    "scheduled_at": local,
+                    "title": item.get("title") or item.get("definition_id") or "",
+                    "action": item.get("action") or "",
+                    "text": str(text) if text is not None else "",
+                    "meme": str(meme) if meme else None,
+                    "status": item.get("status") or "",
+                    "source": item.get("source") or "",
+                    "priority": int(item.get("priority") or 100),
+                    "internal": (item.get("source") or "") == "system",
+                    "skip_reason": item.get("skip_reason") or "",
+                    "error": item.get("error") or "",
+                }
+            )
+        days = [
+            {
+                "date": day_key,
+                "events": events,
+            }
+            for day_key, events in grouped.items()
+        ]
+        return {
+            "start": start_date.isoformat(),
+            "end": end_date.isoformat(),
+            "today": self.now().date().isoformat(),
+            "days": days,
+        }
+
     # ------------------------------------------------------------------
     # definitions
     # ------------------------------------------------------------------

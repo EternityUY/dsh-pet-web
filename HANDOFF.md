@@ -19,7 +19,7 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
   ```
 - 服务可能已经在后台运行。**先 `GET /api/health` 检查**；如果 8765 已被占用，不要重复起第二个实例，先确认是不是它。
-- 当前检查时后台服务未运行（之前 PID 33888）；版本 `0.5.0`；日志在 `C:\Users\uygm2\Project\Ai\.tmp\petweb-logs\`（`server.out.log` / `server.err.log`，UTF-8）。
+- 当前检查时服务正在运行（本次重启后 PID 30324）；版本 `0.5.0`；日志在 `C:\Users\uygm2\Project\Ai\.tmp\petweb-logs\`（`server.out.log` / `server.err.log`，UTF-8）。
 - Windows 防火墙已给 `Anaconda3\python.exe` 放行 Public 入站；不要随意改防火墙。
 
 ## 2. 技术栈与结构
@@ -45,7 +45,7 @@
   - `models/sensevoice/`：`tokens.txt` + `LICENSE`；`model.int8.onnx`（约 228 MB）不随 Git 提交
   - `assets/`：约 206 MB，动画/音效/字体/logo；`assets/memes/packs/` 下按模块放表情和 `pack.json`
   - `data/pet.db`：聊天记录与日程/发送记录；`data/tts_cache/`：TTS 缓存
-- 前端静态资源查询串当前是 `?v=0.5.0`。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
+- 前端静态资源查询串当前是 `?v=0.5.0.5`（日程小本本和调试面板这版临时 bump，未改应用版本号）。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
 
 ## 3. 已实现功能
 
@@ -81,6 +81,8 @@
   - 模型日程工具：`schedule_get_context` / `list_events` / `create_event` / `update_event` / `cancel_event`，只允许 `reminder` / `message.fixed`，需结束条件，保护系统事件，每日创建上限 10。重复事件按“下一个发生时段”起算，当天时间已过时不会立刻补发；原生 function calling 与后端校验字段见 `backend/schedule.py`。
   - 随机日程默认关闭（`schedule.random_events_enabled=false`），旧白天碎碎念/随机动作定时器保留；设为 true 且数量 >0 时自动停用同类旧定时器，避免双触发。
   - 前端：`PetRenderer` 增加 `sleeping` 保护，`enterSleep`（开始→循环）、`wakeUp`（起来→待机），睡眠中气泡/轮询不跳回 idle；夜间点击/拖拽/动作改打 `/api/disturb`；`state.nightMuted` 覆盖所有声音入口。
+  - **日程查看器与桌宠小本本（v0.5.0.1）**：`GET /api/schedule?start=&end=` 只读查询 `event_occurrences`，按天返回，包含 `internal` 系统事件；`📒 日程` 按钮在 `💬 对话记录` 右侧，弹窗按昨日/今天/明天/后天切换；空闲时旧随机动作定时器按 `pet.schedule_browse_chance`（默认 0.18）选择“翻日程”，桌宠头顶显示小本本，循环思考动画，先翻今天再翻明天，自动滑一段停一下，鼠标悬停或手指按住暂停、移开继续，翻完自动收起。小本本固定宽度（`min(340px, 100vw - 32px)`），高度 `clamp(120px, 30vh, 240px)`，**始终在头顶，不再翻到脚下**；`.notebook-scroll` 在固定高度内滚动，不会只显示半截。内部事件字号压到标题 11px / 说明 9px，普通事件 11.5px / 9.5px；日程查看器内部事件标题 14px / 说明 11.5px。`schedule.random_events_enabled=true` 停用旧定时器时，自动翻日程也会一起停，手动查看器不受影响。
+  - **调试面板（v0.5.0.2）**：`🧪 调试` 按钮在 `📒 日程` 右侧，打开深色调试弹窗；两个动作都是点击后延迟 5 秒触发一次：`自己翻看日程本`（绕过 `schedule_browse_chance`，但仍检查空闲/夜间等条件）和 `自己做个随机动作`（跳过随机等待间隔）。面板点击动作后自动关闭并 toast 提示；连续点击以最后一次为准；触发失败会 toast 说明原因。
 - **SenseVoice 语音输入**：
   - 电脑 `127.0.0.1`：直接 `getUserMedia` + MediaRecorder，录音结束自动识别并发送
   - 手机 HTTP：浏览器不允许直接开麦，点麦克风会走系统录音/文件选择，上传后识别并发送
@@ -113,6 +115,7 @@
 - `asr.model_path` / `asr.tokens_path`：默认 `models/sensevoice/...`
 - `asr.max_seconds`：默认 30
 - `pet.whisper_interval_sec`：默认 300
+- `pet.schedule_browse_chance`：旧随机动作定时器选择“翻日程”的概率，默认 0.18；`0` 关闭自动翻本本，手动查看器不受影响
 - `memes.enabled`：表情包总开关
 - `memes.packs`：启用哪些表情模块；当前为 `["maid","murasame"]`（仓库示例/默认是 `["maid"]`），`["*"]` 全部，`[]` 一个都不用
 - `memes.chat_enabled` / `memes.whisper_enabled` / `memes.emotion_trigger_enabled`：聊天选图、碎碎念配图、情绪兜底，互相独立
@@ -148,7 +151,7 @@
   - localhost + Chrome 假麦克风 → 录音 → `/api/asr` → 自动发送
   - LAN HTTP + filechooser 选择 WAV → `/api/asr` → 自动发送
 - `mov` 在 Chrome iPhone 模拟中能加载；**没有在真实 iPhone Safari 上实测**，如果用户反馈 iPhone 问题，需实机验证 HEVC alpha
-- v0.5.0 夜间/日程：`python -m unittest discover -s tests -v` 9 项通过（临时 SQLite）；本轮未启动 8765 服务，也没有做浏览器端夜间切换实测，启动后需补一次真实时间/手动改配置的夜间链回归
+- v0.5.0 夜间/日程（前端 `?v=0.5.0.5`）：`python -m unittest discover -s tests -v` 10 项通过（临时 SQLite）；本轮已启动 8765，并用 Headless Chrome 验证：`📒 日程` 四个日期页签、昨日/今天/明天/后天切换、Esc 关闭、无 console error；用临时把旧定时器调到 3 秒、翻日程概率调到 1.0 的方式验证小本本自动打开、先今天再明天、自动滚动、悬停暂停/移开恢复、手机视口下手指按住暂停/抬起恢复且不拖拽桌宠、思考动画循环、翻完自动关闭。另用真实配置验证 `🧪 调试` 面板：动作列表、Esc/点击遮罩关闭、`自己翻看日程本` 点击后约 5 秒触发、`自己做个随机动作` 点击后约 5 秒触发随机动作，均无 console error；手机视口下调试弹窗无溢出。针对小本本位置和裁切，额外在 1280×900、1280×720、1366×768、390×844、844×390 下检查：`is-below` 已移除，小本本始终在宠物上方；尺寸固定为 340 宽、216–240 高（横屏 844×390 为 120 高），全部完整落在视口内；844×390 会允许盖住顶栏而不被裁切。测试后配置已恢复 `25/70/0.18`。**尚未做真实时间夜间链在浏览器端的完整切换实测**。
 
 测试注意：
 
@@ -165,7 +168,7 @@
 - ASR 是“录一段再识别”，不是实时流式/VAD 打断；30 秒上限，CPU 识别。
 - 多标签页同时打开时，自动朗读可能各念一遍；暂未做“只让一个标签页出声”的选举。
 - 自动碎碎念依赖至少一个页面在轮询；所有页面关闭就不会自己说话。
-- 没有设置面板；表情包靠编辑 `config.json` 的 `memes.packs` 选模块、编辑 `assets/memes/packs/<模块>/pack.json` 管理图片，改完要重启。余额/睡觉/壁纸等 dsh-pet 扩展也还没有。
+- 没有设置面板；表情包靠编辑 `config.json` 的 `memes.packs` 选模块、编辑 `assets/memes/packs/<模块>/pack.json` 管理图片，改完要重启。日程已有只读查看器和小本本，但还没有手动编辑/取消/补发入口；余额/睡觉/壁纸等 dsh-pet 扩展也还没有。
 - 头顶气泡只在聊天/碎碎念/手动触发时出现 15–20 秒，不是常驻；刷新页面不会重放上一句（与 dsh-pet 首拉不重放的约定一致）。
 - 素材来自 dsh-pet：**禁止商用**，公开二创须署名；SenseVoice 模型遵循上游 FunASR/SenseVoice 许可。详见 `ASSETS-NOTICE.md`。
 - 不要删除 `assets/`、`models/`、`data/pet.db`，除非用户明确要求。

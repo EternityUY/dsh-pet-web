@@ -136,6 +136,7 @@ class PetConfig(BaseModel):
     random_action_enabled: bool = True
     random_action_min_sec: int = Field(25, ge=3)
     random_action_max_sec: int = Field(70, ge=3)
+    schedule_browse_chance: float = Field(0.18, ge=0.0, le=1.0)
     click_sound_enabled: bool = True
     click_sound_volume: float = Field(0.35, ge=0.0, le=1.0)
 

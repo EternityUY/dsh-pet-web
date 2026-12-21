@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" href="/assets/logo.png">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/style.css?v=0.5.0">
+  <link rel="stylesheet" href="/static/style.css?v=0.5.0.5">
 </head>
 <body>
   <div id="app">
@@ -50,6 +50,18 @@
             <button class="bubble-speak" id="bubbleSpeak" type="button" title="再念一遍" aria-label="再念一遍">🔊</button>
           </div>
         </div>
+        <div class="pet-notebook" id="scheduleNotebook" hidden>
+          <div class="notebook-binding" aria-hidden="true"></div>
+          <div class="notebook-head">
+            <span class="notebook-tab" id="notebookTab">今天</span>
+            <span class="notebook-date" id="notebookDate"></span>
+            <span class="notebook-pencil" aria-hidden="true">✎</span>
+          </div>
+          <div class="notebook-scroll" id="notebookScroll">
+            <ul class="notebook-list" id="notebookList"></ul>
+          </div>
+          <div class="notebook-foot" id="notebookFoot">手放上来会停一下</div>
+        </div>
         <div class="pet-shadow" aria-hidden="true"></div>
         <div class="pet-media" id="petMedia">
           <video class="pet-video is-active" id="videoA" playsinline muted preload="auto" aria-hidden="true"></video>
@@ -83,6 +95,8 @@
         <button class="chip" id="actionBtn" type="button" title="随机做一个动作">🎲 <span>动一下</span></button>
         <button class="chip" id="whisperBtn" type="button" title="让她随口说一句">💭 <span>碎碎念</span></button>
         <button class="chip" id="historyBtn" type="button" title="查看对话记录">💬 <span>对话记录</span></button>
+        <button class="chip" id="scheduleBtn" type="button" title="查看日程">📒 <span>日程</span></button>
+        <button class="chip" id="debugBtn" type="button" title="打开调试面板">🧪 <span>调试</span></button>
       </div>
       <form class="chat-form" id="chatForm" autocomplete="off">
         <input id="chatInput" type="text" maxlength="500" placeholder="和蓝毛小女仆说点什么…" aria-label="输入对话" enterkeyhint="send">
@@ -104,6 +118,63 @@
       <img id="memeViewerImg" alt="">
     </div>
 
+    <div class="schedule-viewer" id="scheduleViewer" hidden>
+      <div class="schedule-viewer-backdrop" id="scheduleViewerBackdrop"></div>
+      <section class="schedule-viewer-dialog" role="dialog" aria-modal="true" aria-labelledby="scheduleViewerTitle">
+        <header class="schedule-viewer-head">
+          <div class="schedule-viewer-title">
+            <span class="schedule-viewer-kicker">📒 小本本</span>
+            <h2 id="scheduleViewerTitle">日程查看器</h2>
+            <p id="scheduleViewerMeta"></p>
+          </div>
+          <button class="schedule-viewer-close" id="scheduleViewerClose" type="button" aria-label="关闭">×</button>
+        </header>
+        <nav class="schedule-viewer-tabs" id="scheduleViewerTabs" aria-label="选择日期">
+          <button type="button" data-offset="-1">昨日</button>
+          <button type="button" data-offset="0">今天</button>
+          <button type="button" data-offset="1">明天</button>
+          <button type="button" data-offset="2">后天</button>
+        </nav>
+        <div class="schedule-viewer-date" id="scheduleViewerDate"></div>
+        <div class="schedule-viewer-body" id="scheduleViewerBody">
+          <ul class="schedule-viewer-list" id="scheduleViewerList"></ul>
+        </div>
+      </section>
+    </div>
+
+    <div class="debug-viewer" id="debugViewer" hidden>
+      <div class="debug-viewer-backdrop" id="debugViewerBackdrop"></div>
+      <section class="debug-dialog" role="dialog" aria-modal="true" aria-labelledby="debugTitle">
+        <header class="debug-head">
+          <div>
+            <span class="debug-kicker">🧪 DEBUG</span>
+            <h2 id="debugTitle">调试面板</h2>
+            <p>手动触发一次，延迟 5 秒；方便检查桌宠自己的行为。</p>
+          </div>
+          <button class="debug-close" id="debugClose" type="button" aria-label="关闭">×</button>
+        </header>
+        <div class="debug-actions">
+          <button class="debug-action" id="debugBrowseSchedule" type="button">
+            <span class="debug-action-icon" aria-hidden="true">📒</span>
+            <span class="debug-action-text">
+              <strong>自己翻看日程本</strong>
+              <small>5 秒后触发 · 先今天，再明天</small>
+            </span>
+            <span class="debug-action-arrow" aria-hidden="true">→</span>
+          </button>
+          <button class="debug-action" id="debugRandomAction" type="button">
+            <span class="debug-action-icon" aria-hidden="true">🎵</span>
+            <span class="debug-action-text">
+              <strong>自己做个随机动作</strong>
+              <small>5 秒后触发 · 跳过随机等待间隔</small>
+            </span>
+            <span class="debug-action-arrow" aria-hidden="true">→</span>
+          </button>
+        </div>
+        <p class="debug-note">点击后会自动关闭面板，5 秒后执行；连续点击以最后一次为准。</p>
+      </section>
+    </div>
+
     <div class="boot" id="boot">
       <div class="boot-card">
         <img src="/assets/logo.png" alt="">
@@ -112,6 +183,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/app.js?v=0.5.0"></script>
+  <script type="module" src="/static/app.js?v=0.5.0.5"></script>
 </body>
 </html>

@@ -168,6 +168,49 @@ class ReminderTests(ScheduleTestBase):
         self.assertIsNotNone(resends[0]["message_id"])
 
 
+class ScheduleSnapshotTests(ScheduleTestBase):
+    async def test_snapshot_groups_all_events_by_date(self) -> None:
+        await self.tick(datetime(2026, 12, 21, 15, 0))
+        created = self.engine.tool_call(
+            "schedule_create_event",
+            {
+                "title": "喝水",
+                "action": "reminder",
+                "text": "该喝水了",
+                "at": "2026-12-21T15:10",
+            },
+        )
+        self.assertTrue(created["ok"])
+        snapshot = self.engine.schedule_snapshot(
+            date(2026, 12, 21), date(2026, 12, 22)
+        )
+        self.assertEqual(snapshot["start"], "2026-12-21")
+        self.assertEqual(snapshot["end"], "2026-12-22")
+        self.assertEqual(snapshot["today"], "2026-12-21")
+        days = {day["date"]: day for day in snapshot["days"]}
+        self.assertEqual(set(days), {"2026-12-21", "2026-12-22"})
+
+        reminders = [
+            event
+            for event in days["2026-12-21"]["events"]
+            if event["action"] == "reminder"
+        ]
+        self.assertEqual(len(reminders), 1)
+        self.assertEqual(reminders[0]["time"], "15:10")
+        self.assertEqual(reminders[0]["text"], "该喝水了")
+        self.assertFalse(reminders[0]["internal"])
+
+        self.assertTrue(
+            any(event["internal"] for event in days["2026-12-21"]["events"])
+        )
+        self.assertTrue(
+            any(
+                event["action"] == "night.enter"
+                for event in days["2026-12-22"]["events"]
+            )
+        )
+
+
 class ToolTests(ScheduleTestBase):
     async def test_recurring_create_starts_at_next_occurrence(self) -> None:
         await self.tick(datetime(2026, 12, 21, 16, 0))

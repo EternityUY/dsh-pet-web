@@ -17,6 +17,12 @@ const els = {
   bubbleMeme: document.getElementById("bubbleMeme"),
   bubbleText: document.getElementById("bubbleText"),
   bubbleSpeak: document.getElementById("bubbleSpeak"),
+  scheduleNotebook: document.getElementById("scheduleNotebook"),
+  notebookTab: document.getElementById("notebookTab"),
+  notebookDate: document.getElementById("notebookDate"),
+  notebookScroll: document.getElementById("notebookScroll"),
+  notebookList: document.getElementById("notebookList"),
+  notebookFoot: document.getElementById("notebookFoot"),
   bubbles: document.getElementById("bubbles"),
   petName: document.getElementById("petName"),
   appName: document.getElementById("appName"),
@@ -31,6 +37,20 @@ const els = {
   clearBtn: document.getElementById("clearBtn"),
   closeChatBtn: document.getElementById("closeChatBtn"),
   historyBtn: document.getElementById("historyBtn"),
+  scheduleBtn: document.getElementById("scheduleBtn"),
+  debugBtn: document.getElementById("debugBtn"),
+  debugViewer: document.getElementById("debugViewer"),
+  debugViewerBackdrop: document.getElementById("debugViewerBackdrop"),
+  debugClose: document.getElementById("debugClose"),
+  debugBrowseSchedule: document.getElementById("debugBrowseSchedule"),
+  debugRandomAction: document.getElementById("debugRandomAction"),
+  scheduleViewer: document.getElementById("scheduleViewer"),
+  scheduleViewerBackdrop: document.getElementById("scheduleViewerBackdrop"),
+  scheduleViewerClose: document.getElementById("scheduleViewerClose"),
+  scheduleViewerTabs: document.getElementById("scheduleViewerTabs"),
+  scheduleViewerMeta: document.getElementById("scheduleViewerMeta"),
+  scheduleViewerDate: document.getElementById("scheduleViewerDate"),
+  scheduleViewerList: document.getElementById("scheduleViewerList"),
   chatForm: document.getElementById("chatForm"),
   chatInput: document.getElementById("chatInput"),
   sendBtn: document.getElementById("sendBtn"),
@@ -129,8 +149,24 @@ const state = {
   randomActionEnabled: true,
   randomActionMin: 25,
   randomActionMax: 70,
+  scheduleBrowseChance: 0.18,
   randomActionTimer: null,
   lastRandomAction: null,
+  scheduleViewerOpen: false,
+  scheduleViewerLoading: false,
+  scheduleViewerOffset: 0,
+  scheduleViewerData: null,
+  scheduleViewerToken: 0,
+  scheduleNotebookOpen: false,
+  scheduleNotebookDay: 0,
+  scheduleNotebookData: null,
+  scheduleNotebookDays: [],
+  scheduleNotebookPaused: false,
+  scheduleNotebookHovered: false,
+  scheduleNotebookPausedByTouch: false,
+  scheduleNotebookSession: 0,
+  scheduleNotebookWaiters: [],
+  debugActionTimer: null,
   nextWhisperSec: null,
   whisperEnabled: true,
   whisperInterval: 300,
@@ -668,6 +704,7 @@ function applyBootstrap(boot, anim, memes) {
   state.randomActionEnabled = boot.pet?.random_action_enabled !== false;
   state.randomActionMin = Number(boot.pet?.random_action_min_sec ?? 25);
   state.randomActionMax = Number(boot.pet?.random_action_max_sec ?? 70);
+  state.scheduleBrowseChance = Number(boot.pet?.schedule_browse_chance ?? 0.18);
   state.whisperEnabled = Boolean(boot.pet?.whisper_enabled);
   state.whisperInterval = Number(boot.pet?.whisper_interval_sec ?? 300);
   state.chatActionEnabled = Boolean(boot.pet?.chat_action_enabled);
@@ -908,8 +945,14 @@ class PetRenderer {
   updateBubbleSide() {
     if (!this.position) return;
     const petTop = this.position.y - this.petH / 2;
-    const needed = (state.bubbleHeight || 120) + 20;
-    els.bubble.classList.toggle("is-below", petTop < needed);
+    const bubbleVisible = !els.bubble.hidden;
+    const bubbleNeeded = bubbleVisible
+      ? (state.bubbleHeight || els.bubble.offsetHeight || 120) + 20
+      : 0;
+    els.bubble.classList.toggle("is-below", bubbleVisible && petTop < bubbleNeeded);
+    if (els.scheduleNotebook) {
+      els.scheduleNotebook.classList.remove("is-below");
+    }
   }
 
   handleResize() {
@@ -1444,9 +1487,12 @@ function setupPetInteraction() {
 
   els.pet.addEventListener("pointerdown", (event) => {
     if (event.pointerType === "mouse" && event.button !== 0) return;
-    if (event.target.closest("#bubble")) return;
+    if (event.target.closest("#bubble, #scheduleNotebook")) return;
     if (drag) return;
     event.preventDefault();
+    if (state.scheduleNotebookOpen) {
+      closeScheduleNotebook({ restoreIdle: false });
+    }
     unlockAudio();
     stopPhysics();
     drag = {
@@ -1520,6 +1566,9 @@ function applyNightState(night) {
   if (nextMuted && !wasMuted) {
     stopSpeech();
   }
+  if (nextActive && state.scheduleNotebookOpen) {
+    closeScheduleNotebook({ restoreIdle: false });
+  }
   if (renderer) {
     if (nextSleeping && !wasSleeping) {
       renderer.enterSleep();
@@ -1560,6 +1609,9 @@ async function notifyDisturb(trigger) {
 
 function handlePetClick() {
   unlockAudio();
+  if (state.scheduleNotebookOpen) {
+    closeScheduleNotebook({ restoreIdle: false });
+  }
   if (state.nightActive) {
     playClickSound();
     void notifyDisturb("click");
@@ -1576,6 +1628,584 @@ function handlePetClick() {
   }
   state.lastClickAction = name;
   renderer.playAction(name, { source: "click" });
+}
+
+/* -------------------------------------------------------------------------
+ * Schedule reading (human viewer + pet notebook)
+ * ---------------------------------------------------------------------- */
+function localDateKey(value = new Date()) {
+  const date = value instanceof Date ? value : dateFromKey(value);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function dateFromKey(key) {
+  const [year, month, day] = String(key).split("-").map(Number);
+  return new Date(year || 1970, (month || 1) - 1, day || 1);
+}
+
+function addDays(value, offset) {
+  const date = value instanceof Date ? new Date(value.getTime()) : dateFromKey(value);
+  date.setDate(date.getDate() + Number(offset || 0));
+  return date;
+}
+
+function weekdayLabel(key) {
+  const date = dateFromKey(key);
+  return `周${"日一二三四五六"[date.getDay()]}`;
+}
+
+function formatMonthDay(key) {
+  const date = dateFromKey(key);
+  return `${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+function fetchScheduleRange(startKey, endKey) {
+  const params = new URLSearchParams();
+  if (startKey) params.set("start", startKey);
+  if (endKey) params.set("end", endKey);
+  return fetchJSON(`/api/schedule?${params.toString()}`);
+}
+
+function scheduleEventIcon(action) {
+  const name = String(action || "");
+  if (name.startsWith("night.")) return "🌙";
+  if (name.startsWith("mute.")) return "🔇";
+  if (name.startsWith("greeting.goodnight")) return "🌛";
+  if (name.startsWith("greeting.goodmorning")) return "☀️";
+  if (name.startsWith("greeting.")) return "👋";
+  if (name.startsWith("reminder")) return "📝";
+  if (name.startsWith("random.whisper")) return "💭";
+  if (name.startsWith("random.meme")) return "🖼️";
+  if (name.startsWith("random.action")) return "🎵";
+  if (name.startsWith("weather.")) return "🌤️";
+  if (name.startsWith("system.")) return "⚙️";
+  return "•";
+}
+
+function scheduleStatusLabel(status) {
+  switch (status) {
+    case "done":
+      return "已完成";
+    case "skipped":
+      return "已跳过";
+    case "canceled":
+      return "已取消";
+    case "failed":
+      return "失败";
+    default:
+      return "";
+  }
+}
+
+function scheduleEventClasses(event) {
+  const classes = [];
+  if (event.internal) classes.push("is-internal");
+  if (event.status) classes.push(`is-${event.status}`);
+  return classes;
+}
+
+function makeScheduleBadge(text, extra = "") {
+  const badge = document.createElement("span");
+  badge.className = `schedule-badge${extra ? ` ${extra}` : ""}`;
+  badge.textContent = text;
+  return badge;
+}
+
+function buildNotebookItem(event) {
+  const item = document.createElement("li");
+  item.className = ["notebook-item", ...scheduleEventClasses(event)].join(" ");
+  const time = document.createElement("span");
+  time.className = "notebook-time";
+  time.textContent = event.time || "--:--";
+  const main = document.createElement("div");
+  main.className = "notebook-main";
+  const title = document.createElement("div");
+  title.className = "notebook-title";
+  const icon = document.createElement("span");
+  icon.setAttribute("aria-hidden", "true");
+  icon.textContent = scheduleEventIcon(event.action);
+  title.appendChild(icon);
+  const label = document.createElement("span");
+  label.textContent = event.title || "未命名安排";
+  title.appendChild(label);
+  if (event.status === "done") {
+    const mark = document.createElement("span");
+    mark.className = "notebook-done-mark";
+    mark.setAttribute("aria-label", "已完成");
+    mark.textContent = "✓";
+    title.appendChild(mark);
+  }
+  main.appendChild(title);
+  if (event.text) {
+    const note = document.createElement("div");
+    note.className = "notebook-note";
+    note.textContent = event.text;
+    main.appendChild(note);
+  }
+  item.append(time, main);
+  return item;
+}
+
+function buildScheduleViewerItem(event) {
+  const item = document.createElement("li");
+  item.className = [
+    "schedule-viewer-item",
+    ...scheduleEventClasses(event),
+  ].join(" ");
+  const time = document.createElement("span");
+  time.className = "schedule-viewer-time";
+  time.textContent = event.time || "--:--";
+  const dot = document.createElement("span");
+  dot.className = "schedule-viewer-dot";
+  dot.setAttribute("aria-hidden", "true");
+  const main = document.createElement("div");
+  main.className = "schedule-viewer-main";
+  const titleRow = document.createElement("div");
+  titleRow.className = "schedule-viewer-title-row";
+  const icon = document.createElement("span");
+  icon.setAttribute("aria-hidden", "true");
+  icon.textContent = scheduleEventIcon(event.action);
+  titleRow.appendChild(icon);
+  const label = document.createElement("span");
+  label.textContent = event.title || "未命名安排";
+  titleRow.appendChild(label);
+  if (event.internal) {
+    titleRow.appendChild(makeScheduleBadge("内部", "is-system"));
+  }
+  main.appendChild(titleRow);
+
+  let noteText = event.text || "";
+  if (!noteText && event.skip_reason) noteText = `跳过原因：${event.skip_reason}`;
+  if (!noteText && event.error) noteText = `执行失败：${event.error}`;
+  if (noteText) {
+    const note = document.createElement("div");
+    note.className = "schedule-viewer-note";
+    note.textContent = noteText;
+    main.appendChild(note);
+  }
+
+  const statusText = scheduleStatusLabel(event.status);
+  item.append(time, dot, main);
+  if (statusText) {
+    const status = makeScheduleBadge(
+      statusText,
+      `schedule-viewer-status is-${event.status}`
+    );
+    item.appendChild(status);
+  }
+  return item;
+}
+
+function makeScheduleEmpty(title, detail) {
+  const empty = document.createElement("li");
+  empty.className = "schedule-viewer-empty";
+  const strong = document.createElement("strong");
+  strong.textContent = title;
+  const span = document.createElement("span");
+  span.textContent = detail;
+  empty.append(strong, span);
+  return empty;
+}
+
+function renderNotebookDay(dayIndex, { animate = false } = {}) {
+  const day = state.scheduleNotebookDays[dayIndex];
+  if (!day) return;
+  state.scheduleNotebookDay = dayIndex;
+  const todayKey = localDateKey();
+  const label =
+    day.date === todayKey
+      ? "今天"
+      : day.date === localDateKey(addDays(todayKey, 1))
+        ? "明天"
+        : formatMonthDay(day.date);
+  els.notebookTab.textContent = label;
+  els.notebookDate.textContent = `${formatMonthDay(day.date)} · ${weekdayLabel(day.date)}`;
+  const events = Array.isArray(day.events) ? day.events : [];
+  const fragment = document.createDocumentFragment();
+  if (!events.length) {
+    const empty = document.createElement("li");
+    empty.className = "notebook-empty";
+    const strong = document.createElement("strong");
+    strong.textContent = `${label}没有安排`;
+    const detail = document.createElement("span");
+    detail.textContent = "空空的，正好发呆。";
+    empty.append(strong, detail);
+    fragment.appendChild(empty);
+  } else {
+    for (const event of events) fragment.appendChild(buildNotebookItem(event));
+  }
+  els.notebookList.replaceChildren(fragment);
+  els.notebookScroll.scrollTop = 0;
+  if (animate) {
+    els.scheduleNotebook.classList.remove("is-flipping");
+    void els.scheduleNotebook.offsetWidth;
+    els.scheduleNotebook.classList.add("is-flipping");
+  }
+}
+
+function renderScheduleViewer() {
+  const buttons = els.scheduleViewerTabs.querySelectorAll("button[data-offset]");
+  for (const button of buttons) {
+    button.classList.toggle(
+      "is-active",
+      Number(button.dataset.offset) === state.scheduleViewerOffset
+    );
+  }
+  const data = state.scheduleViewerData;
+  if (state.scheduleViewerLoading || !data) {
+    els.scheduleViewerMeta.textContent = state.scheduleViewerLoading
+      ? "正在翻本本…"
+      : "";
+    els.scheduleViewerDate.replaceChildren();
+    els.scheduleViewerList.replaceChildren();
+    return;
+  }
+
+  const days = Array.isArray(data.days) ? data.days : [];
+  const total = days.reduce(
+    (sum, day) => sum + (Array.isArray(day.events) ? day.events.length : 0),
+    0
+  );
+  els.scheduleViewerMeta.textContent = `${formatMonthDay(data.start)} - ${formatMonthDay(
+    data.end
+  )} · 共 ${total} 项安排`;
+
+  const targetKey = localDateKey(addDays(localDateKey(), state.scheduleViewerOffset));
+  let day = days.find((entry) => entry.date === targetKey);
+  if (!day) {
+    day = days[state.scheduleViewerOffset + 1] || null;
+  }
+  if (!day) {
+    els.scheduleViewerDate.replaceChildren();
+    els.scheduleViewerList.replaceChildren(
+      makeScheduleEmpty("这一天没有安排", "换个日期看看吧。")
+    );
+    return;
+  }
+
+  const label =
+    state.scheduleViewerOffset === -1
+      ? "昨日"
+      : state.scheduleViewerOffset === 0
+        ? "今天"
+        : state.scheduleViewerOffset === 1
+          ? "明天"
+          : state.scheduleViewerOffset === 2
+            ? "后天"
+            : formatMonthDay(day.date);
+  const events = Array.isArray(day.events) ? day.events : [];
+  const dateTitle = document.createElement("strong");
+  dateTitle.textContent = label;
+  const dateMeta = document.createElement("span");
+  dateMeta.textContent = `${formatMonthDay(day.date)} · ${weekdayLabel(
+    day.date
+  )} · ${events.length} 项`;
+  els.scheduleViewerDate.replaceChildren(dateTitle, dateMeta);
+
+  const fragment = document.createDocumentFragment();
+  if (!events.length) {
+    fragment.appendChild(
+      makeScheduleEmpty(
+        `${label}没有安排`,
+        "没有要忙的事，可以放心发会儿呆。"
+      )
+    );
+  } else {
+    for (const event of events) {
+      fragment.appendChild(buildScheduleViewerItem(event));
+    }
+  }
+  els.scheduleViewerList.replaceChildren(fragment);
+}
+
+async function openScheduleViewer() {
+  if (state.scheduleViewerOpen) return;
+  closeScheduleNotebook();
+  state.scheduleViewerOpen = true;
+  state.scheduleViewerLoading = true;
+  state.scheduleViewerOffset = 0;
+  state.scheduleViewerData = null;
+  const token = ++state.scheduleViewerToken;
+  els.scheduleViewer.hidden = false;
+  renderScheduleViewer();
+  els.scheduleViewerClose.focus({ preventScroll: true });
+
+  const today = new Date();
+  const start = localDateKey(addDays(today, -1));
+  const end = localDateKey(addDays(today, 2));
+  try {
+    const data = await fetchScheduleRange(start, end);
+    if (!state.scheduleViewerOpen || token !== state.scheduleViewerToken) return;
+    state.scheduleViewerData = data;
+    state.scheduleViewerLoading = false;
+    renderScheduleViewer();
+  } catch (error) {
+    if (!state.scheduleViewerOpen || token !== state.scheduleViewerToken) return;
+    state.scheduleViewerLoading = false;
+    els.scheduleViewerMeta.textContent = "日程读取失败";
+    els.scheduleViewerDate.replaceChildren();
+    els.scheduleViewerList.replaceChildren(
+      makeScheduleEmpty(
+        "没翻到日程",
+        error.message || "检查一下服务是不是还在运行。"
+      )
+    );
+  }
+}
+
+function closeScheduleViewer() {
+  if (!state.scheduleViewerOpen) return;
+  state.scheduleViewerOpen = false;
+  state.scheduleViewerToken += 1;
+  state.scheduleViewerLoading = false;
+  els.scheduleViewer.hidden = true;
+  els.scheduleBtn.focus({ preventScroll: true });
+}
+
+const DEBUG_TRIGGER_DELAY_MS = 5000;
+
+function openDebugViewer() {
+  els.debugViewer.hidden = false;
+  els.debugClose.focus({ preventScroll: true });
+}
+
+function closeDebugViewer() {
+  if (els.debugViewer.hidden) return;
+  els.debugViewer.hidden = true;
+  els.debugBtn.focus({ preventScroll: true });
+}
+
+function scheduleDebugAction(action) {
+  if (state.debugActionTimer) {
+    clearTimeout(state.debugActionTimer);
+    state.debugActionTimer = null;
+  }
+  const labels = {
+    schedule_browse: "自己翻看日程本",
+    random_action: "自己做个随机动作",
+  };
+  state.debugActionTimer = setTimeout(() => {
+    state.debugActionTimer = null;
+    if (action === "schedule_browse") {
+      if (state.nightActive || state.sleeping) {
+        showToast("夜间不翻日程本", "error", 4200);
+        return;
+      }
+      if (!canBrowseSchedule()) {
+        showToast("这次没触发：桌宠现在不空闲", "error", 4200);
+        return;
+      }
+      void openScheduleNotebook().then((opened) => {
+        if (!opened) {
+          showToast(
+            "日程本这次没翻开：可能不空闲，或今天/明天没日程",
+            "error",
+            5000
+          );
+        }
+      });
+      return;
+    }
+    if (action === "random_action") {
+      if (state.nightActive) {
+        showToast("夜间不触发普通随机动作", "error", 4200);
+        return;
+      }
+      if (!renderer || renderer.mode === "drag") {
+        showToast("桌宠现在不方便动作，这次没触发", "error", 4200);
+        return;
+      }
+      triggerRandomAction();
+    }
+  }, DEBUG_TRIGGER_DELAY_MS);
+  showToast(`5 秒后${labels[action] || "执行调试动作"}`, "info", 2400);
+}
+
+function scheduleNotebookSessionActive(token) {
+  return state.scheduleNotebookOpen && state.scheduleNotebookSession === token;
+}
+
+function waitNotebook(ms, token) {
+  return new Promise((resolve) => {
+    let elapsed = 0;
+    let last = performance.now();
+    let timer = 0;
+    const entry = { token, finish: null };
+    const finish = (value) => {
+      clearTimeout(timer);
+      const index = state.scheduleNotebookWaiters.indexOf(entry);
+      if (index >= 0) state.scheduleNotebookWaiters.splice(index, 1);
+      resolve(value);
+    };
+    entry.finish = finish;
+    state.scheduleNotebookWaiters.push(entry);
+    const tick = () => {
+      if (!scheduleNotebookSessionActive(token)) {
+        finish(false);
+        return;
+      }
+      const now = performance.now();
+      if (!state.scheduleNotebookPaused) elapsed += Math.min(100, now - last);
+      last = now;
+      if (elapsed >= ms) {
+        finish(true);
+        return;
+      }
+      timer = setTimeout(tick, 65);
+    };
+    tick();
+  });
+}
+
+async function animateNotebookScroll(target, duration, token) {
+  const scroll = els.notebookScroll;
+  const start = scroll.scrollTop;
+  const distance = target - start;
+  if (Math.abs(distance) < 0.5) return true;
+  const tick = 60;
+  let elapsed = 0;
+  let previousEased = 0;
+  while (elapsed < duration) {
+    const ok = await waitNotebook(tick, token);
+    if (!ok) return false;
+    elapsed += tick;
+    const t = Math.min(1, elapsed / duration);
+    const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    scroll.scrollTop += distance * (eased - previousEased);
+    previousEased = eased;
+  }
+  scroll.scrollTop += distance * (1 - previousEased);
+  return true;
+}
+
+async function autoScrollNotebook(token) {
+  const scroll = els.notebookScroll;
+  const max = scroll.scrollHeight - scroll.clientHeight;
+  if (max <= 4) {
+    return waitNotebook(1900, token);
+  }
+  const steps = 3;
+  for (let index = 1; index <= steps; index += 1) {
+    if (!scheduleNotebookSessionActive(token)) return false;
+    const target = index === steps ? max : (max / steps) * index;
+    if (!(await animateNotebookScroll(target, 1000, token))) return false;
+    if (!(await waitNotebook(650, token))) return false;
+  }
+  return true;
+}
+
+async function runNotebookSequence(token) {
+  const days = state.scheduleNotebookDays;
+  if (!days.length) {
+    closeScheduleNotebook();
+    return;
+  }
+  for (let dayIndex = 0; dayIndex < days.length; dayIndex += 1) {
+    if (!scheduleNotebookSessionActive(token)) return;
+    renderNotebookDay(dayIndex, { animate: dayIndex > 0 });
+    if (!(await waitNotebook(dayIndex === 0 ? 650 : 420, token))) return;
+    if (!(await autoScrollNotebook(token))) return;
+    if (!(await waitNotebook(720, token))) return;
+  }
+  if (scheduleNotebookSessionActive(token)) {
+    closeScheduleNotebook();
+  }
+}
+
+function updateNotebookPause() {
+  if (!state.scheduleNotebookOpen) {
+    state.scheduleNotebookPaused = false;
+    return;
+  }
+  state.scheduleNotebookPaused =
+    state.scheduleNotebookHovered ||
+    Boolean(state.scheduleNotebookPausedByTouch);
+}
+
+function canBrowseSchedule() {
+  if (!renderer || state.nightActive || state.sleeping) return false;
+  if (renderer.mode !== "idle") return false;
+  if (document.visibilityState !== "visible") return false;
+  if (state.chatOpen || state.scheduleViewerOpen) return false;
+  if (state.sending || state.whispering || state.localBusy || state.busy) return false;
+  if (state.isPointerDown || physics.active) return false;
+  if (!els.bubble.hidden) return false;
+  if (!els.memeViewer.hidden) return false;
+  return true;
+}
+
+async function openScheduleNotebook() {
+  if (state.scheduleNotebookOpen) return true;
+  if (!canBrowseSchedule()) return false;
+  const token = ++state.scheduleNotebookSession;
+  state.scheduleNotebookOpen = true;
+  state.scheduleNotebookPaused = false;
+  state.scheduleNotebookHovered = false;
+  state.scheduleNotebookPausedByTouch = false;
+  state.scheduleNotebookData = null;
+  state.scheduleNotebookDays = [];
+  state.scheduleNotebookDay = 0;
+  els.scheduleNotebook.hidden = true;
+  renderer.playThinking();
+
+  const today = new Date();
+  const start = localDateKey(today);
+  const end = localDateKey(addDays(today, 1));
+  try {
+    const data = await fetchScheduleRange(start, end);
+    if (token !== state.scheduleNotebookSession || !state.scheduleNotebookOpen) {
+      return false;
+    }
+    const days = Array.isArray(data.days) ? data.days : [];
+    if (!days.some((day) => Array.isArray(day.events) && day.events.length)) {
+      closeScheduleNotebook();
+      return false;
+    }
+    state.scheduleNotebookData = data;
+    state.scheduleNotebookDays = days;
+    els.stage.classList.add("has-notebook");
+    els.scheduleNotebook.hidden = false;
+    renderNotebookDay(0);
+    renderer.updateBubbleSide();
+    void runNotebookSequence(token);
+    return true;
+  } catch (error) {
+    if (token === state.scheduleNotebookSession) {
+      closeScheduleNotebook();
+    }
+    return false;
+  }
+}
+
+function closeScheduleNotebook({ restoreIdle = true } = {}) {
+  const wasOpen = state.scheduleNotebookOpen;
+  state.scheduleNotebookOpen = false;
+  state.scheduleNotebookSession += 1;
+  for (const waiter of state.scheduleNotebookWaiters.splice(0)) {
+    waiter.finish(false);
+  }
+  if (els.scheduleNotebook) {
+    els.scheduleNotebook.hidden = true;
+    els.scheduleNotebook.classList.remove("is-below", "is-flipping");
+  }
+  els.stage.classList.remove("has-notebook");
+  state.scheduleNotebookPaused = false;
+  state.scheduleNotebookHovered = false;
+  state.scheduleNotebookPausedByTouch = false;
+  if (
+    wasOpen &&
+    restoreIdle &&
+    renderer &&
+    renderer.mode === "thinking" &&
+    !state.nightActive &&
+    !state.sleeping
+  ) {
+    renderer.playIdle();
+  }
+  renderer?.updateBubbleSide();
 }
 
 /* -------------------------------------------------------------------------
@@ -1620,6 +2250,9 @@ function triggerRandomAction({ silent = false } = {}) {
     if (!silent) showToast("她正在想事情，稍等一下");
     return;
   }
+  if (state.scheduleNotebookOpen) {
+    closeScheduleNotebook({ restoreIdle: false });
+  }
   const name = pickRandomAction();
   if (!name) {
     if (!silent) showToast("还没有可用的动作素材");
@@ -1643,10 +2276,20 @@ function scheduleRandomAction(delayMs) {
       !document.hidden &&
       renderer &&
       renderer.mode === "idle" &&
-      !physics.active
+      !physics.active &&
+      !state.scheduleViewerOpen
     ) {
       if (!state.sending && !state.whispering && !state.busy) {
-        triggerRandomAction({ silent: true });
+        const chance = Math.max(0, Math.min(1, state.scheduleBrowseChance));
+        if (chance > 0 && Math.random() < chance) {
+          void openScheduleNotebook().then((opened) => {
+            if (!opened && canBrowseSchedule()) {
+              triggerRandomAction({ silent: true });
+            }
+          });
+        } else {
+          triggerRandomAction({ silent: true });
+        }
       }
     }
     scheduleRandomAction();
@@ -1853,6 +2496,9 @@ function setBubbleMeme(name) {
 
 function showBubble(msg) {
   if (!msg) return;
+  if (state.scheduleNotebookOpen) {
+    closeScheduleNotebook({ restoreIdle: false });
+  }
   state.currentBubbleText = msg.content || "";
   state.currentBubbleKind = msg.kind || "chat";
   setBubbleMeme(msg.meme);
@@ -1912,6 +2558,7 @@ function updateChatOpenState(open) {
 }
 
 function openChat() {
+  if (state.scheduleNotebookOpen) closeScheduleNotebook();
   if (!state.chatOpen) updateChatOpenState(true);
 }
 
@@ -2235,6 +2882,9 @@ async function sendChat() {
     return;
   }
   if (state.micRecording) cancelMicRecording(true);
+  if (state.scheduleNotebookOpen) {
+    closeScheduleNotebook({ restoreIdle: false });
+  }
   unlockAudio();
   stopSpeech();
   state.sending = true;
@@ -2318,6 +2968,9 @@ async function triggerWhisper() {
     return;
   }
   if (state.micRecording) cancelMicRecording(true);
+  if (state.scheduleNotebookOpen) {
+    closeScheduleNotebook({ restoreIdle: false });
+  }
   unlockAudio();
   stopSpeech();
   state.whispering = true;
@@ -2514,26 +3167,84 @@ function setupUI() {
     event.preventDefault();
     sendChat();
   });
+  els.chatInput.addEventListener("focus", () => {
+    if (state.scheduleNotebookOpen) closeScheduleNotebook();
+  });
   els.actionBtn.addEventListener("click", () => triggerRandomAction());
   els.whisperBtn.addEventListener("click", triggerWhisper);
   els.historyBtn.addEventListener("click", toggleChat);
+  els.scheduleBtn.addEventListener("click", () => void openScheduleViewer());
+  els.debugBtn.addEventListener("click", openDebugViewer);
   els.closeChatBtn.addEventListener("click", closeChat);
   els.clearBtn.addEventListener("click", clearChat);
   els.soundBtn.addEventListener("click", toggleSound);
   els.bubbleSpeak.addEventListener("click", speakBubble);
   els.micBtn.addEventListener("click", onMicClick);
   els.micFile.addEventListener("change", onMicFileChange);
+  els.scheduleViewerBackdrop.addEventListener("click", closeScheduleViewer);
+  els.scheduleViewerClose.addEventListener("click", closeScheduleViewer);
+  els.debugViewerBackdrop.addEventListener("click", closeDebugViewer);
+  els.debugClose.addEventListener("click", closeDebugViewer);
+  els.debugBrowseSchedule.addEventListener("click", () => {
+    closeDebugViewer();
+    scheduleDebugAction("schedule_browse");
+  });
+  els.debugRandomAction.addEventListener("click", () => {
+    closeDebugViewer();
+    scheduleDebugAction("random_action");
+  });
+  els.scheduleViewerTabs.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-offset]");
+    if (!button) return;
+    state.scheduleViewerOffset = Number(button.dataset.offset);
+    renderScheduleViewer();
+  });
+  els.scheduleNotebook.addEventListener("pointerenter", (event) => {
+    if (event.pointerType === "touch") return;
+    state.scheduleNotebookHovered = true;
+    updateNotebookPause();
+  });
+  els.scheduleNotebook.addEventListener("pointerleave", (event) => {
+    if (event.pointerType === "touch") {
+      state.scheduleNotebookPausedByTouch = false;
+    } else {
+      state.scheduleNotebookHovered = false;
+    }
+    updateNotebookPause();
+  });
+  els.scheduleNotebook.addEventListener("pointerdown", (event) => {
+    if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+    state.scheduleNotebookPausedByTouch = true;
+    updateNotebookPause();
+  });
+  const releaseNotebookTouch = (event) => {
+    if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+    state.scheduleNotebookPausedByTouch = false;
+    updateNotebookPause();
+  };
+  els.scheduleNotebook.addEventListener("pointerup", releaseNotebookTouch);
+  els.scheduleNotebook.addEventListener("pointercancel", releaseNotebookTouch);
   els.memeViewer.addEventListener("click", (event) => {
     if (event.target === els.memeViewer) closeMemeViewer();
   });
   els.memeViewerClose.addEventListener("click", closeMemeViewer);
-  window.addEventListener("pagehide", () => cancelMicRecording(true));
+  window.addEventListener("pagehide", () => {
+    cancelMicRecording(true);
+    clearTimeout(state.debugActionTimer);
+    state.debugActionTimer = null;
+  });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     if (!els.memeViewer.hidden) {
       closeMemeViewer();
+    } else if (!els.debugViewer.hidden) {
+      closeDebugViewer();
+    } else if (state.scheduleViewerOpen) {
+      closeScheduleViewer();
     } else if (state.chatOpen) {
       closeChat();
+    } else if (state.scheduleNotebookOpen) {
+      closeScheduleNotebook();
     }
   });
   window.addEventListener("pointerdown", onUserGesture, { capture: true, passive: true });
@@ -2543,6 +3254,7 @@ function setupUI() {
       cancelMicRecording(true);
       clearTimeout(state.randomActionTimer);
       state.randomActionTimer = null;
+      if (state.scheduleNotebookOpen) closeScheduleNotebook();
     } else {
       renderer?.resumeVideo();
       schedulePoll(150);

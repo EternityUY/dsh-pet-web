@@ -521,6 +521,7 @@ class PetService:
                 "random_action_enabled": self.legacy_random_action_enabled,
                 "random_action_min_sec": self.config.pet.random_action_min_sec,
                 "random_action_max_sec": self.config.pet.random_action_max_sec,
+                "schedule_browse_chance": self.config.pet.schedule_browse_chance,
                 "click_sound_enabled": self.config.pet.click_sound_enabled,
                 "click_sound_volume": self.config.pet.click_sound_volume,
             },
