@@ -18,6 +18,7 @@
     "random_action_min_sec": 25,
     "random_action_max_sec": 70,
     "schedule_browse_chance": 0.18,
+    "wallpaper_change_chance": 0.1,
     "click_sound_enabled": true,
     "click_sound_volume": 0.35
   },
@@ -88,5 +89,16 @@
     "random_window": ["08:00", "23:00"],
     "random_min_gap_sec": 1800,
     "maintenance_time": "03:30"
+  },
+  "wallpaper": {
+    "enabled": true,
+    "pool_size": 10,
+    "static_count": 5,
+    "dynamic_count": 5,
+    "static_max_age_days": 3,
+    "dynamic_max_age_days": 5,
+    "bing_timeout_sec": 8,
+    "refresh_delay_sec": 300,
+    "llm_max_concurrent": 2
   }
 }

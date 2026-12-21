@@ -12,14 +12,25 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" href="/assets/logo.png">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/style.css?v=0.5.0.5">
+  <link rel="stylesheet" href="/static/style.css?v=0.5.0.6">
 </head>
 <body>
   <div id="app">
-    <div class="ocean" aria-hidden="true">
+    <div class="ocean" id="ocean" aria-hidden="true">
       <div class="ocean-rays"></div>
       <div id="bubbles"></div>
       <div class="ocean-floor"></div>
+    </div>
+    <div class="wallpaper-layer" id="wallpaperLayer" aria-hidden="true" hidden>
+      <img id="wallpaperImage" alt="" hidden>
+      <iframe
+        id="wallpaperFrame"
+        title="动态壁纸"
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
+        tabindex="-1"
+        hidden
+      ></iframe>
     </div>
 
     <header class="topbar">
@@ -89,6 +100,16 @@
         </div>
       </section>
     </main>
+
+    <div class="wallpaper-lottery" id="wallpaperLottery" hidden role="status" aria-live="polite">
+      <div class="wallpaper-lottery-head">
+        <span class="wallpaper-lottery-spark" aria-hidden="true">✦</span>
+        <span id="wallpaperLotteryTitle">换背景</span>
+        <span class="wallpaper-lottery-dots" aria-hidden="true">···</span>
+      </div>
+      <div class="wallpaper-lottery-grid" id="wallpaperLotteryGrid" aria-hidden="true"></div>
+      <div class="wallpaper-lottery-result" id="wallpaperLotteryResult">正在抽取…</div>
+    </div>
 
     <footer class="dock" id="dock">
       <div class="quick-row">
@@ -170,8 +191,22 @@
             </span>
             <span class="debug-action-arrow" aria-hidden="true">→</span>
           </button>
+          <div class="debug-wallpaper-row">
+            <button class="debug-action" id="debugWallpaper" type="button">
+              <span class="debug-action-icon" aria-hidden="true">🖼️</span>
+              <span class="debug-action-text">
+                <strong>自己换背景</strong>
+                <small>5 秒后触发 · 头顶抽奖，选中哪张换哪张</small>
+              </span>
+              <span class="debug-action-arrow" aria-hidden="true">→</span>
+            </button>
+            <label class="debug-check">
+              <input id="debugRefreshWallpaper" type="checkbox">
+              <span>触发更新壁纸</span>
+            </label>
+          </div>
         </div>
-        <p class="debug-note">点击后会自动关闭面板，5 秒后执行；连续点击以最后一次为准。</p>
+        <p class="debug-note">点击后会自动关闭面板，5 秒后执行；连续点击以最后一次为准。勾选“触发更新壁纸”时，会先同步刷新静态壁纸再抽；不勾选则只抽现有背景，过期壁纸留给异步事件更新。</p>
       </section>
     </div>
 
@@ -183,6 +218,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/app.js?v=0.5.0.5"></script>
+  <script type="module" src="/static/app.js?v=0.5.0.6"></script>
 </body>
 </html>

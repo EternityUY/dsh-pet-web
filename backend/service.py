@@ -19,6 +19,7 @@ from .memes import MemePool
 from .schedule import ScheduleEngine
 from .sentences import SentencePool
 from .tts import TTSClient
+from .wallpapers import WallpaperService
 
 log = logging.getLogger("petweb.service")
 
@@ -59,6 +60,7 @@ class PetService:
         self._stopping = False
         self._last_meme_name: str | None = None
         self._auto_meme_ready_at = 0.0
+        self.wallpapers = WallpaperService(config, llm, assets_dir.parent)
         self.schedule = ScheduleEngine(
             config,
             db,
@@ -68,6 +70,7 @@ class PetService:
             has_active_client=self.has_active_client,
             on_message=self._publish_message,
             on_animation=self._publish_animation,
+            wallpaper=self.wallpapers,
         )
 
     # ----- schedule callbacks -------------------------------------------
@@ -115,6 +118,8 @@ class PetService:
     async def start(self) -> None:
         self._stopping = False
         await self.schedule.start()
+        if self.config.wallpaper.enabled and self.wallpapers.needs_refresh():
+            self.schedule.request_wallpaper_refresh(reason="startup")
         if self.legacy_whisper_enabled and self._task is None:
             self._task = asyncio.create_task(self._whisper_loop(), name="pet-web-whisper")
 
@@ -128,6 +133,7 @@ class PetService:
                 pass
             self._task = None
         await self.schedule.stop()
+        await self.wallpapers.close()
 
     # ----- active clients ------------------------------------------------
     def touch_client(self, client_id: str | None) -> None:
@@ -460,6 +466,37 @@ class PetService:
                 log.warning("automatic whisper failed: %s", exc)
                 self.next_whisper_at = time.time() + self.config.pet.whisper_interval_sec
 
+    # ----- wallpapers -----------------------------------------------------
+    async def draw_wallpaper(self, *, refresh_static: bool = False) -> dict[str, Any]:
+        if not self.config.wallpaper.enabled:
+            raise RuntimeError("wallpaper feature is disabled")
+        refresh_report: dict[str, Any] | None = None
+        if refresh_static:
+            try:
+                report = await self.wallpapers.refresh_static()
+                refresh_report = report.as_dict()
+            except Exception as exc:
+                log.warning("debug static wallpaper refresh failed: %s", exc)
+                refresh_report = {
+                    "ok": False,
+                    "static_added": 0,
+                    "dynamic_added": 0,
+                    "archived": 0,
+                    "detail": str(exc),
+                }
+        result = await self.wallpapers.draw()
+        scheduled_refresh = False
+        if (
+            not refresh_static
+            and self.wallpapers.needs_refresh()
+            and self.schedule.request_wallpaper_refresh(reason="needs_refresh")
+            is not None
+        ):
+            scheduled_refresh = True
+        result["refresh"] = refresh_report
+        result["scheduled_refresh"] = scheduled_refresh
+        return result
+
     # ----- state / bootstrap --------------------------------------------
     def state(self, client_id: str | None = None) -> dict[str, Any]:
         now = time.time()
@@ -472,6 +509,7 @@ class PetService:
             "latest_animation": self.latest_animation,
             "busy": self.busy,
             "night": self.schedule.public_state(),
+            "wallpaper": {"current": self.wallpapers.snapshot().get("current")},
             "next_whisper_sec": next_whisper_sec,
             "active_clients": self.active_client_count(now),
             "chat_count": self.db.chat_count(),
@@ -522,6 +560,7 @@ class PetService:
                 "random_action_min_sec": self.config.pet.random_action_min_sec,
                 "random_action_max_sec": self.config.pet.random_action_max_sec,
                 "schedule_browse_chance": self.config.pet.schedule_browse_chance,
+                "wallpaper_change_chance": self.config.pet.wallpaper_change_chance,
                 "click_sound_enabled": self.config.pet.click_sound_enabled,
                 "click_sound_volume": self.config.pet.click_sound_volume,
             },
@@ -548,6 +587,7 @@ class PetService:
             ),
             "latest_animation": self.latest_animation,
             "night": self.schedule.public_state(),
+            "wallpaper": self.wallpapers.snapshot(),
             "next_whisper_sec": next_whisper_sec,
             "chat_clear_seq": self.db.chat_clear_seq(),
             "formats": self.available_formats(),

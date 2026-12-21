@@ -24,6 +24,7 @@ from backend.db import Database
 from backend.llm import LLMClient, LLMError
 from backend.service import ChatFailure, PetService
 from backend.tts import TTSClient, TTSError
+from backend.wallpapers import WallpaperError
 
 ROOT = Path(__file__).resolve().parent
 ASSETS_DIR = ROOT / "assets"
@@ -59,6 +60,10 @@ class DisturbRequest(BaseModel):
     trigger: str
     client_id: str | None = None
     text: str | None = None
+
+
+class WallpaperDrawRequest(BaseModel):
+    refresh_static: bool = False
 
 
 @asynccontextmanager
@@ -176,6 +181,49 @@ async def get_schedule(
     data = service.schedule.schedule_snapshot(start_date, end_date)
     data["ok"] = True
     return data
+
+
+@app.get("/api/wallpapers")
+async def get_wallpapers() -> dict:
+    return {"ok": True, **service.wallpapers.snapshot()}
+
+
+@app.post("/api/wallpapers/draw")
+async def draw_wallpaper(request: WallpaperDrawRequest | None = None) -> dict:
+    try:
+        result = await service.draw_wallpaper(
+            refresh_static=bool(request.refresh_static if request else False)
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **result}
+
+
+@app.get("/api/wallpapers/{wallpaper_id}/image")
+async def wallpaper_image(wallpaper_id: str) -> FileResponse:
+    try:
+        path = service.wallpapers.image_path(wallpaper_id)
+    except WallpaperError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(
+        path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/api/wallpapers/{wallpaper_id}/code")
+async def wallpaper_code(wallpaper_id: str) -> dict:
+    try:
+        html = service.wallpapers.read_code(wallpaper_id)
+    except WallpaperError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "id": wallpaper_id,
+        "html": html,
+        "cache_control": "public, max-age=86400",
+    }
 
 
 @app.get("/api/messages")

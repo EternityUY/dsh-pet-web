@@ -1,7 +1,7 @@
 # dsh-pet-web 当前架构（v0.5.0）
 
-> 当前分支：`feature/night-schedule-system`  
-> 服务入口：`http://127.0.0.1:8765/`  
+> 当前分支：`feature/wallpaper-pool`
+> 服务入口：`http://127.0.0.1:8765/`
 > 进程模型：单进程 FastAPI + uvicorn
 
 ![dsh-pet-web 当前架构分层](architecture-v0.5.0.png)
@@ -10,11 +10,11 @@
 
 | 层 | 主要职责 | 代码入口 |
 | --- | --- | --- |
-| 浏览器 / 展示层 | 页面 UI、聊天、气泡、动画播放、拖拽物理、输入与语音、日程查看器与桌宠小本本、调试面板；定时空闲随机动作目前也在这一层 | `web/app.js`、`web/index.html`、`web/style.css` |
+| 浏览器 / 展示层 | 页面 UI、聊天、气泡、动画播放、拖拽物理、输入与语音、日程查看器与桌宠小本本、调试面板、壁纸层/抽奖；定时空闲随机动作目前也在这一层 | `web/app.js`、`web/index.html`、`web/style.css` |
 | 接口层 | HTTP 路由、请求校验、静态资源、JSON 响应与错误映射 | `app.py` |
-| 决策 / 编排层 | 交互决策、日程时间决策、夜间规则、模型工具调用、夜间打扰、随机/旧定时器 | `backend/service.py`、`backend/schedule.py`、`backend/prompts.py` |
-| 执行 / 领域层 | 夜间状态链、事件执行、消息原子完成、TTS/ASR、动作/表情选择、日程工具执行 | `backend/schedule.py`、`backend/service.py`、`backend/tts.py`、`backend/asr.py`、`backend/memes.py` |
-| 数据 / 基础设施层 | SQLite、配置、内容语料、动画素材、外部模型与语音服务 | `backend/db.py`、`backend/config.py`、`content/`、`assets/`、`models/` |
+| 决策 / 编排层 | 交互决策、日程时间决策、夜间规则、模型工具调用、夜间打扰、随机/旧定时器、壁纸刷新事件 | `backend/service.py`、`backend/schedule.py`、`backend/prompts.py` |
+| 执行 / 领域层 | 夜间状态链、事件执行、消息原子完成、TTS/ASR、动作/表情选择、日程工具执行、壁纸抓取与生成 | `backend/schedule.py`、`backend/service.py`、`backend/wallpapers.py`、`backend/tts.py`、`backend/asr.py`、`backend/memes.py` |
+| 数据 / 基础设施层 | SQLite、配置、内容语料、动画素材、外部模型与语音服务、壁纸池/归档 | `backend/db.py`、`backend/config.py`、`content/`、`assets/`、`models/`、`data/wallpapers/` |
 
 ## 2. 决策层拆解
 
@@ -28,7 +28,9 @@
 | 夜间打扰怎么回 | `ScheduleEngine.disturb` | 触发来源、文本、夜间阶段、冷却/次数、安全关键词 | 小脾气句或安全短句；可能推迟 `mute.start`；安全回复不受冷却/上限限制 |
 | 夜间状态 | `ScheduleEngine` + 配置 | 时间、晚安/早安、`mute.start/end` | `night_active`、`muted`、`sleeping`；周末起床时间独立 |
 | 是否需要声音 | 服务端 `soundEnabled && !muted` + 前端静音状态 | 全局静音、用户声音开关 | 全局静音优先；前端点击音、TTS、浏览器语音兜底都受控 |
-| 空闲随机动作 / 看日程 | 浏览器 `scheduleRandomAction` + 日程随机事件 | 页面是否忙碌、夜间状态、配置开关、`pet.schedule_browse_chance` | 目前浏览器端每页一个定时器；旧定时器按概率选择“翻日程”；日程随机事件默认关闭，启用时用开关避免双来源 |
+| 空闲随机动作 / 看日程 / 换背景 | 浏览器 `scheduleRandomAction` + 日程随机事件 | 页面是否忙碌、夜间状态、配置开关、`pet.schedule_browse_chance`、`pet.wallpaper_change_chance` | 浏览器端每页一个定时器；按概率选择“翻日程”“换背景”或随机动作；换背景检测到旧图/缺位时写 `wallpaper.refresh` 日程事件异步更新 |
+| 壁纸池是否更新 | `WallpaperService.needs_refresh` + 日程事件 | 图库条目年龄、当前池数量、LLM 可用性 | 静态 3 天/动态 5 天过期；非当前过期或数量不足时安排延迟刷新；调试勾选只同步刷静态 |
+| 抽中哪张壁纸 | `WallpaperService.draw` | 当前壁纸、pool 条目 | 排除当前项随机选择；选中后通过 `/api/state` 同步到其他页面 |
 | 自动碎碎念 | `PetService._whisper_loop` / 日程 whisper 事件 | 间隔、夜间、LLM 可用性 | 旧循环独立于日程 tick；日程 whisper 走事件表 |
 
 ## 3. 事件机制现状
@@ -113,7 +115,31 @@ web/app.js（📒 日程 / 小本本）
 - 小本本先翻今天再翻明天，自动滚动、悬停/按住暂停、思考动画循环都在浏览器层完成；小本本固定尺寸并始终位于桌宠上方，打开时让 `#stage` 临时允许溢出，避免矮窗口下被裁成半截。
 - `🧪 调试` 面板的“自己翻看日程本”走同一条读取路径，延迟 5 秒触发，绕过概率但仍检查空闲/夜间等条件；“自己做个随机动作”跳过随机等待间隔。
 
-## 6. 当前没有做的部分
+## 6. 壁纸池与异步刷新（v0.5.0.6）
+
+```text
+web/app.js 调试/旧定时器
+  -> POST /api/wallpapers/draw
+  -> PetService.draw_wallpaper(refresh_static?)
+  -> WallpaperService.draw / refresh_static
+  -> GET /api/wallpapers/{id}/image|code
+  -> 头顶抽奖卡片 + #wallpaperLayer
+
+WallpaperService.needs_refresh()
+  -> ScheduleEngine.request_wallpaper_refresh()
+  -> event_occurrences: system.wallpaper_refresh (delayed)
+  -> WallpaperService.refresh_async()
+  -> data/wallpapers/pool.json + active/ + archive/
+```
+
+- 池子目标 5 静态 + 5 动态；`builtin.ocean` 永久保留，其余动态由 DeepSeek 生成自包含 HTML/CSS/JS/Canvas。
+- 必应抓取同时请求 `HPImageArchive.aspx` 的 `idx=0` 与 `idx=8`，避免活跃图片日期用尽后无法刷新；失败时用动态壁纸补位。
+- 旧图移入 `data/wallpapers/archive/`，目录与文件名只用 ASCII；不删除。
+- 正常换背景只读当前 pool；过期/缺位通过 300 秒延迟事件异步修复。调试“触发更新壁纸”只同步刷静态，不刷新动态、不安排事件。
+- 动态壁纸在 `sandbox="allow-scripts"` 的 iframe 中运行，生成时校验并注入 CSP，禁止外部网络、存储和跳转；抽奖缩略图复用同一份代码。
+- 抽奖卡片由前端 `triggerWallpaperChange` 在桌宠头顶显示，选中后调用 `applyWallpaper`；`/api/state` 中的 `wallpaper.current` 让其他页面跟随。
+
+## 7. 当前没有做的部分
 
 - 通用事件队列、统一 worker、优先级队列和跨事件源串行执行。
 - 把浏览器端空闲随机动作收编到服务端事件表。

@@ -26,6 +26,7 @@ from .config import (
 from .db import Database
 from .llm import LLMClient, LLMError
 from .memes import MemePool
+from .wallpapers import WallpaperService
 from .sentences import (
     SentencePool,
     SLOT_DISTURB,
@@ -82,6 +83,7 @@ class ScheduleEngine:
         on_message: Callable[[dict[str, Any]], None],
         on_animation: Callable[[str, str, str], None],
         now_func: Callable[[], datetime] | None = None,
+        wallpaper: WallpaperService | None = None,
     ) -> None:
         self.config = config
         self.db = db
@@ -91,6 +93,7 @@ class ScheduleEngine:
         self.has_active_client = has_active_client
         self.on_message = on_message
         self.on_animation = on_animation
+        self.wallpaper = wallpaper
         self._now = now_func or datetime.now
 
         self.night_active = False
@@ -204,6 +207,48 @@ class ScheduleEngine:
             "today": self.now().date().isoformat(),
             "days": days,
         }
+
+    def request_wallpaper_refresh(self, *, reason: str = "needs_refresh") -> dict[str, Any] | None:
+        """Queue one asynchronous wallpaper refresh event.
+
+        The normal wallpaper flow calls this when it finds expired/missing
+        entries.  The current draw uses the old pool; the event runs later and
+        refreshes in the background.  Pending events are reused so repeated
+        draws do not pile up duplicate work.
+        """
+
+        if not self.config.wallpaper.enabled:
+            return None
+        if self.wallpaper is None:
+            return None
+        existing = self.db.pending_occurrences(
+            definition_id="system.wallpaper_refresh"
+        )
+        if existing:
+            return existing[0]
+        now = self._now()
+        scheduled = now + timedelta(seconds=self.config.wallpaper.refresh_delay_sec)
+        key = f"system.wallpaper_refresh:{_iso_minute(now)}:{time.time_ns()}"
+        occurrence, created = self.db.insert_occurrence(
+            definition_id="system.wallpaper_refresh",
+            occurrence_key=key,
+            scheduled_at=scheduled.timestamp(),
+            scheduled_local=scheduled.isoformat(),
+            status="ready",
+            prepared_payload={
+                "reason": str(reason or "needs_refresh"),
+                "requested_at": now.isoformat(),
+            },
+        )
+        if occurrence is not None and created:
+            self.db.log_event(
+                "edit",
+                occurrence_id=occurrence["id"],
+                definition_id="system.wallpaper_refresh",
+                actor="system",
+                detail=f"wallpaper refresh queued for {scheduled.isoformat()} ({reason})",
+            )
+        return occurrence
 
     # ------------------------------------------------------------------
     # definitions
@@ -369,6 +414,19 @@ class ScheduleEngine:
                 "source": "system",
                 # Weather source is intentionally a future extension.
                 "enabled": False,
+            },
+            {
+                "id": "system.wallpaper_refresh",
+                "title": "更新壁纸",
+                "action": "wallpaper.refresh",
+                "recurrence": {"freq": "on_demand"},
+                "payload": {},
+                "content_mode": "static",
+                "grace_sec": 86400,
+                "priority": 80,
+                "protected": True,
+                "source": "system",
+                "enabled": bool(self.config.wallpaper.enabled),
             },
         ]
         for definition in definitions:
@@ -1166,6 +1224,21 @@ class ScheduleEngine:
         prepared_payload = _json_dict(occurrence.get("prepared_payload"))
         grace = int(occurrence.get("grace_sec", 300))
 
+        if action == "wallpaper.refresh":
+            if self.wallpaper is None or not self.config.wallpaper.enabled:
+                self.db.mark_occurrence(
+                    occurrence["id"],
+                    "skipped",
+                    skip_reason="disabled",
+                    detail="wallpaper refresh disabled",
+                )
+                return
+            # Wallpaper refresh is infrastructure work, not a chat bubble.  It
+            # deliberately ignores night/mute/no-client and catches up even if
+            # the server was offline past its nominal grace window.
+            self._start_wallpaper_refresh(occurrence, prepared_payload)
+            return
+
         if action in RANDOM_ACTIONS:
             if self.night_active:
                 self.db.mark_occurrence(
@@ -1344,6 +1417,70 @@ class ScheduleEngine:
         )
         if result.get("message"):
             self.on_message(result["message"])
+
+    # ----- asynchronous wallpaper refresh (no client required) -------------
+    def _start_wallpaper_refresh(
+        self, occurrence: dict[str, Any], prepared_payload: dict[str, Any] | None = None
+    ) -> None:
+        if occurrence["id"] in self._in_flight:
+            return
+        self._in_flight.add(occurrence["id"])
+        task = asyncio.create_task(
+            self._run_wallpaper_refresh(occurrence, prepared_payload or {}),
+            name=f"pet-wallpaper-{occurrence['id']}",
+        )
+        self._slow_tasks.add(task)
+
+        def _done(completed: asyncio.Task[None], occ_id: int = occurrence["id"]) -> None:
+            self._in_flight.discard(occ_id)
+            self._slow_tasks.discard(completed)
+
+        task.add_done_callback(_done)
+
+    async def _run_wallpaper_refresh(
+        self, occurrence: dict[str, Any], prepared_payload: dict[str, Any]
+    ) -> None:
+        if self.wallpaper is None:
+            self.db.mark_occurrence(
+                occurrence["id"],
+                "failed",
+                error="wallpaper service unavailable",
+                detail="wallpaper refresh failed: service unavailable",
+            )
+            return
+        try:
+            report = await self.wallpaper.refresh_async()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.exception("wallpaper refresh failed")
+            self.db.mark_occurrence(
+                occurrence["id"],
+                "failed",
+                error=str(exc)[:500],
+                detail=f"wallpaper refresh failed: {exc}",
+            )
+            return
+        payload = {
+            "reason": prepared_payload.get("reason", "needs_refresh"),
+            "report": report.as_dict(),
+            "current_id": self.wallpaper.snapshot().get("current", {}).get("id")
+            if self.wallpaper.snapshot().get("current")
+            else None,
+        }
+        if not report.ok:
+            self.db.mark_occurrence(
+                occurrence["id"],
+                "failed",
+                error="no wallpaper was refreshed",
+                detail=f"wallpaper refresh produced nothing: {report.detail}",
+            )
+            return
+        self.db.complete_occurrence(
+            occurrence["id"],
+            prepared_payload=payload,
+            detail=report.detail,
+        )
 
     async def _generate_whisper(
         self, occurrence: dict[str, Any]

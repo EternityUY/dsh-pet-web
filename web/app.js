@@ -7,6 +7,14 @@
 const els = {
   app: document.getElementById("app"),
   stage: document.getElementById("stage"),
+  ocean: document.getElementById("ocean"),
+  wallpaperLayer: document.getElementById("wallpaperLayer"),
+  wallpaperImage: document.getElementById("wallpaperImage"),
+  wallpaperFrame: document.getElementById("wallpaperFrame"),
+  wallpaperLottery: document.getElementById("wallpaperLottery"),
+  wallpaperLotteryTitle: document.getElementById("wallpaperLotteryTitle"),
+  wallpaperLotteryGrid: document.getElementById("wallpaperLotteryGrid"),
+  wallpaperLotteryResult: document.getElementById("wallpaperLotteryResult"),
   pet: document.getElementById("pet"),
   petMedia: document.getElementById("petMedia"),
   petLoading: document.getElementById("petLoading"),
@@ -44,6 +52,8 @@ const els = {
   debugClose: document.getElementById("debugClose"),
   debugBrowseSchedule: document.getElementById("debugBrowseSchedule"),
   debugRandomAction: document.getElementById("debugRandomAction"),
+  debugWallpaper: document.getElementById("debugWallpaper"),
+  debugRefreshWallpaper: document.getElementById("debugRefreshWallpaper"),
   scheduleViewer: document.getElementById("scheduleViewer"),
   scheduleViewerBackdrop: document.getElementById("scheduleViewerBackdrop"),
   scheduleViewerClose: document.getElementById("scheduleViewerClose"),
@@ -150,6 +160,13 @@ const state = {
   randomActionMin: 25,
   randomActionMax: 70,
   scheduleBrowseChance: 0.18,
+  wallpaperChangeChance: 0.1,
+  wallpaper: null,
+  wallpaperCurrentId: null,
+  wallpaperChanging: false,
+  wallpaperApplyToken: 0,
+  wallpaperLotteryToken: 0,
+  wallpaperCodeCache: new Map(),
   randomActionTimer: null,
   lastRandomAction: null,
   scheduleViewerOpen: false,
@@ -705,6 +722,13 @@ function applyBootstrap(boot, anim, memes) {
   state.randomActionMin = Number(boot.pet?.random_action_min_sec ?? 25);
   state.randomActionMax = Number(boot.pet?.random_action_max_sec ?? 70);
   state.scheduleBrowseChance = Number(boot.pet?.schedule_browse_chance ?? 0.18);
+  state.wallpaperChangeChance = Number(boot.pet?.wallpaper_change_chance ?? 0.1);
+  state.wallpaper = boot.wallpaper || null;
+  state.wallpaperCurrentId = null;
+  state.wallpaperChanging = false;
+  state.wallpaperApplyToken += 1;
+  state.wallpaperLotteryToken += 1;
+  state.wallpaperCodeCache = new Map();
   state.whisperEnabled = Boolean(boot.pet?.whisper_enabled);
   state.whisperInterval = Number(boot.pet?.whisper_interval_sec ?? 300);
   state.chatActionEnabled = Boolean(boot.pet?.chat_action_enabled);
@@ -1978,7 +2002,7 @@ function closeDebugViewer() {
   els.debugBtn.focus({ preventScroll: true });
 }
 
-function scheduleDebugAction(action) {
+function scheduleDebugAction(action, options = {}) {
   if (state.debugActionTimer) {
     clearTimeout(state.debugActionTimer);
     state.debugActionTimer = null;
@@ -1986,9 +2010,17 @@ function scheduleDebugAction(action) {
   const labels = {
     schedule_browse: "自己翻看日程本",
     random_action: "自己做个随机动作",
+    wallpaper: "自己换背景",
   };
   state.debugActionTimer = setTimeout(() => {
     state.debugActionTimer = null;
+    if (action === "wallpaper") {
+      void triggerWallpaperChange({
+        refreshStatic: Boolean(options.refreshStatic),
+        debug: true,
+      });
+      return;
+    }
     if (action === "schedule_browse") {
       if (state.nightActive || state.sleeping) {
         showToast("夜间不翻日程本", "error", 4200);
@@ -2261,6 +2293,310 @@ function triggerRandomAction({ silent = false } = {}) {
   renderer.playAction(name, { source: "random" });
 }
 
+/* -------------------------------------------------------------------------
+ * Wallpapers and the head-top lottery
+ * ---------------------------------------------------------------------- */
+function fallbackToOcean() {
+  if (els.wallpaperFrame) {
+    els.wallpaperFrame.srcdoc = "";
+    els.wallpaperFrame.hidden = true;
+  }
+  if (els.wallpaperImage) {
+    els.wallpaperImage.removeAttribute("src");
+    els.wallpaperImage.hidden = true;
+  }
+  if (els.wallpaperLayer) els.wallpaperLayer.hidden = true;
+  if (els.ocean) els.ocean.hidden = false;
+  state.wallpaperCurrentId = "builtin.ocean";
+}
+
+function waitForImageAsset(image, url, timeoutMs = 3500) {
+  if (
+    image.getAttribute("src") === url &&
+    image.complete &&
+    image.naturalWidth > 0
+  ) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      image.removeEventListener("load", onLoad);
+      image.removeEventListener("error", onError);
+      resolve(ok);
+    };
+    const onLoad = () => finish(image.naturalWidth > 0);
+    const onError = () => finish(false);
+    const timer = setTimeout(() => finish(image.naturalWidth > 0), timeoutMs);
+    image.addEventListener("load", onLoad);
+    image.addEventListener("error", onError);
+    image.src = url;
+  });
+}
+
+async function ensureWallpaperCode(item) {
+  if (!item?.code_url) throw new Error("动态壁纸缺少代码地址");
+  if (state.wallpaperCodeCache.has(item.id)) {
+    return state.wallpaperCodeCache.get(item.id);
+  }
+  const data = await fetchJSON(item.code_url, { cache: "force-cache" });
+  const html = String(data?.html || "");
+  if (!html) throw new Error("动态壁纸内容为空");
+  state.wallpaperCodeCache.set(item.id, html);
+  return html;
+}
+
+function waitForFrameDocument(frame, html, timeoutMs = 1800) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      frame.removeEventListener("load", onLoad);
+      resolve(ok);
+    };
+    const onLoad = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    frame.addEventListener("load", onLoad);
+    frame.srcdoc = html;
+  });
+}
+
+async function applyWallpaper(item) {
+  const token = ++state.wallpaperApplyToken;
+  if (!item || item.preview === "ocean" || item.id === "builtin.ocean") {
+    fallbackToOcean();
+    return true;
+  }
+  if (!item.image_url && !item.code_url) {
+    fallbackToOcean();
+    return true;
+  }
+  if (els.ocean) els.ocean.hidden = true;
+  if (els.wallpaperLayer) els.wallpaperLayer.hidden = false;
+  try {
+    if (item.kind === "static" && item.image_url) {
+      if (els.wallpaperFrame) {
+        els.wallpaperFrame.srcdoc = "";
+        els.wallpaperFrame.hidden = true;
+      }
+      if (!els.wallpaperImage) throw new Error("找不到静态壁纸画布");
+      els.wallpaperImage.hidden = false;
+      const ok = await waitForImageAsset(els.wallpaperImage, item.image_url);
+      if (token !== state.wallpaperApplyToken) return false;
+      if (!ok) throw new Error("静态壁纸加载失败");
+    } else if (item.kind === "dynamic" && item.code_url) {
+      const html = await ensureWallpaperCode(item);
+      if (token !== state.wallpaperApplyToken) return false;
+      if (!els.wallpaperFrame) throw new Error("找不到动态壁纸画布");
+      if (els.wallpaperImage) {
+        els.wallpaperImage.removeAttribute("src");
+        els.wallpaperImage.hidden = true;
+      }
+      els.wallpaperFrame.hidden = false;
+      const ok = await waitForFrameDocument(els.wallpaperFrame, html);
+      if (token !== state.wallpaperApplyToken) return false;
+      if (!ok) throw new Error("动态壁纸加载超时");
+    } else {
+      throw new Error("没有可显示的壁纸");
+    }
+    state.wallpaperCurrentId = item.id;
+    return true;
+  } catch (error) {
+    if (token === state.wallpaperApplyToken) {
+      fallbackToOcean();
+      showToast(`壁纸没换成：${error.message || error}`, "error", 4600);
+    }
+    return false;
+  }
+}
+
+function makeWallpaperLotteryCell(item) {
+  const cell = document.createElement("div");
+  cell.className = "wallpaper-lottery-cell";
+  cell.dataset.id = item.id;
+  cell.title = item.title || "壁纸";
+  if (item.preview === "ocean" || item.builtin === "ocean" || !item.image_url && !item.code_url) {
+    const ocean = document.createElement("div");
+    ocean.className = "wallpaper-lottery-ocean";
+    cell.appendChild(ocean);
+    return cell;
+  }
+  if (item.kind === "static" && item.image_url) {
+    const image = document.createElement("img");
+    image.src = item.image_url;
+    image.alt = "";
+    image.loading = "lazy";
+    image.draggable = false;
+    cell.appendChild(image);
+    return cell;
+  }
+  const frame = document.createElement("iframe");
+  frame.className = "wallpaper-lottery-frame";
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("referrerpolicy", "no-referrer");
+  frame.setAttribute("aria-hidden", "true");
+  frame.tabIndex = -1;
+  cell.classList.add("is-loading");
+  cell.appendChild(frame);
+  void ensureWallpaperCode(item)
+    .then((html) => {
+      if (!cell.isConnected) return;
+      frame.srcdoc = html;
+      cell.classList.remove("is-loading");
+    })
+    .catch(() => {
+      cell.classList.remove("is-loading");
+      cell.classList.add("is-missing");
+    });
+  return cell;
+}
+
+function positionWallpaperLottery() {
+  if (!els.wallpaperLottery || els.wallpaperLottery.hidden) return;
+  const pet = els.pet.getBoundingClientRect();
+  const width = els.wallpaperLottery.offsetWidth || 260;
+  const height = els.wallpaperLottery.offsetHeight || 140;
+  const left = clamp(
+    pet.left + pet.width / 2,
+    width / 2 + 10,
+    Math.max(width / 2 + 10, window.innerWidth - width / 2 - 10)
+  );
+  const idealBottom = pet.top - 8;
+  const top = clamp(idealBottom, height + 10, window.innerHeight - 10);
+  els.wallpaperLottery.style.left = `${Math.round(left)}px`;
+  els.wallpaperLottery.style.top = `${Math.round(top)}px`;
+}
+
+function buildWallpaperLotteryGrid(items) {
+  els.wallpaperLotteryGrid.replaceChildren();
+  for (const item of items) {
+    els.wallpaperLotteryGrid.appendChild(makeWallpaperLotteryCell(item));
+  }
+}
+
+function openWallpaperLottery(items, { pending = false, refreshStatic = false } = {}) {
+  const token = ++state.wallpaperLotteryToken;
+  els.wallpaperLottery.hidden = false;
+  els.wallpaperLottery.classList.toggle("is-pending", pending);
+  els.wallpaperLottery.classList.remove("is-thinking", "is-resolved");
+  els.wallpaperLotteryTitle.textContent = pending
+    ? refreshStatic
+      ? "翻找新壁纸"
+      : "准备抽奖"
+    : "换背景";
+  els.wallpaperLotteryResult.textContent = pending
+    ? refreshStatic
+      ? "正在同步更新静态壁纸…"
+      : "正在准备图库…"
+    : "转起来啦…";
+  buildWallpaperLotteryGrid(items);
+  requestAnimationFrame(positionWallpaperLottery);
+  return token;
+}
+
+function closeWallpaperLottery() {
+  state.wallpaperLotteryToken += 1;
+  if (!els.wallpaperLottery) return;
+  els.wallpaperLottery.hidden = true;
+  els.wallpaperLottery.classList.remove("is-pending", "is-thinking", "is-resolved");
+  els.wallpaperLotteryGrid.replaceChildren();
+}
+
+async function runWallpaperLottery(items, selected, token) {
+  if (token !== state.wallpaperLotteryToken) return false;
+  buildWallpaperLotteryGrid(items);
+  els.wallpaperLottery.classList.remove("is-pending");
+  els.wallpaperLottery.classList.add("is-thinking");
+  els.wallpaperLotteryTitle.textContent = "换背景";
+  els.wallpaperLotteryResult.textContent = "转起来啦…";
+  requestAnimationFrame(positionWallpaperLottery);
+  await sleep(380);
+  if (token !== state.wallpaperLotteryToken) return false;
+  const cells = Array.from(
+    els.wallpaperLotteryGrid.querySelectorAll(".wallpaper-lottery-cell")
+  );
+  if (!cells.length) return false;
+  let previous = null;
+  for (let step = 0; step < 18; step += 1) {
+    if (token !== state.wallpaperLotteryToken) return false;
+    if (previous) previous.classList.remove("is-win");
+    const cell = cells[Math.floor(Math.random() * cells.length)];
+    cell.classList.add("is-win");
+    previous = cell;
+    els.wallpaperLotteryResult.textContent = `抽取中… ${step + 1}/18`;
+    await sleep(45 + step * 9);
+  }
+  if (previous) previous.classList.remove("is-win");
+  const winner =
+    cells.find((cell) => cell.dataset.id === selected?.id) || cells[0];
+  winner.classList.add("is-win");
+  els.wallpaperLottery.classList.remove("is-thinking");
+  els.wallpaperLottery.classList.add("is-resolved");
+  els.wallpaperLotteryResult.textContent = `抽中：${selected?.title || winner.title || "这张"}`;
+  await sleep(760);
+  return token === state.wallpaperLotteryToken;
+}
+
+async function triggerWallpaperChange({ refreshStatic = false, debug = false } = {}) {
+  if (!state.wallpaper?.enabled) {
+    showToast("壁纸功能没有开启", "error", 4200);
+    return false;
+  }
+  if (state.wallpaperChanging) {
+    if (debug) showToast("上一张壁纸还在抽，稍等一下", "info", 3000);
+    return false;
+  }
+  if (!renderer || renderer.mode === "drag") {
+    if (debug) showToast("桌宠现在不方便换背景", "error", 3600);
+    return false;
+  }
+  if (!debug && !canBrowseSchedule()) return false;
+  if (!debug && (state.sending || state.whispering || state.busy)) return false;
+  if (state.scheduleNotebookOpen) {
+    closeScheduleNotebook({ restoreIdle: false });
+  }
+  state.wallpaperChanging = true;
+  const knownItems = Array.isArray(state.wallpaper.items) ? state.wallpaper.items : [];
+  openWallpaperLottery(knownItems, { pending: true, refreshStatic });
+  const lotteryToken = state.wallpaperLotteryToken;
+  renderer.playThinking();
+  try {
+    const result = await fetchJSON("/api/wallpapers/draw", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_static: Boolean(refreshStatic) }),
+    });
+    const selected = result?.selected || result?.current;
+    if (!result?.ok || !selected) throw new Error("图库里没有可用的壁纸");
+    state.wallpaper = result;
+    await runWallpaperLottery(result.items || [], selected, lotteryToken);
+    const applied = await applyWallpaper(selected);
+    if (renderer && (renderer.mode === "thinking" || renderer.mode === "idle")) {
+      renderer.playIdle();
+    }
+    if (result.refresh && result.refresh.ok === false) {
+      showToast("静态壁纸刷新失败，先用现有图库抽", "error", 5000);
+    }
+    await sleep(900);
+    if (lotteryToken === state.wallpaperLotteryToken) closeWallpaperLottery();
+    return applied;
+  } catch (error) {
+    if (lotteryToken === state.wallpaperLotteryToken) closeWallpaperLottery();
+    if (renderer && (renderer.mode === "thinking" || renderer.mode === "idle")) {
+      renderer.playIdle();
+    }
+    showToast(`换背景失败：${error.message || error}`, "error", 5000);
+    return false;
+  } finally {
+    state.wallpaperChanging = false;
+  }
+}
+
 function scheduleRandomAction(delayMs) {
   clearTimeout(state.randomActionTimer);
   state.randomActionTimer = null;
@@ -2280,10 +2616,20 @@ function scheduleRandomAction(delayMs) {
       !state.scheduleViewerOpen
     ) {
       if (!state.sending && !state.whispering && !state.busy) {
-        const chance = Math.max(0, Math.min(1, state.scheduleBrowseChance));
-        if (chance > 0 && Math.random() < chance) {
+        const browseChance = clamp(state.scheduleBrowseChance, 0, 1);
+        const wallpaperChance = state.wallpaper?.enabled
+          ? clamp(state.wallpaperChangeChance, 0, 1)
+          : 0;
+        const roll = Math.random();
+        if (roll < browseChance) {
           void openScheduleNotebook().then((opened) => {
             if (!opened && canBrowseSchedule()) {
+              triggerRandomAction({ silent: true });
+            }
+          });
+        } else if (roll < browseChance + wallpaperChance) {
+          void triggerWallpaperChange().then((changed) => {
+            if (!changed && canBrowseSchedule()) {
               triggerRandomAction({ silent: true });
             }
           });
@@ -3050,6 +3396,16 @@ async function pollState() {
   state.nextWhisperSec =
     typeof data.next_whisper_sec === "number" ? data.next_whisper_sec : null;
   if (data.night) applyNightState(data.night);
+  const remoteWallpaper = data.wallpaper?.current;
+  if (
+    remoteWallpaper?.id &&
+    remoteWallpaper.id !== state.wallpaper?.current?.id &&
+    remoteWallpaper.id !== state.wallpaperCurrentId &&
+    !state.wallpaperChanging
+  ) {
+    if (state.wallpaper) state.wallpaper.current = remoteWallpaper;
+    void applyWallpaper(remoteWallpaper);
+  }
   updateStatus();
   updateWhisperTitle();
 
@@ -3193,6 +3549,11 @@ function setupUI() {
     closeDebugViewer();
     scheduleDebugAction("random_action");
   });
+  els.debugWallpaper.addEventListener("click", () => {
+    const refreshStatic = Boolean(els.debugRefreshWallpaper?.checked);
+    closeDebugViewer();
+    scheduleDebugAction("wallpaper", { refreshStatic });
+  });
   els.scheduleViewerTabs.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-offset]");
     if (!button) return;
@@ -3228,10 +3589,14 @@ function setupUI() {
     if (event.target === els.memeViewer) closeMemeViewer();
   });
   els.memeViewerClose.addEventListener("click", closeMemeViewer);
+  window.addEventListener("resize", () => {
+    if (!els.wallpaperLottery.hidden) positionWallpaperLottery();
+  });
   window.addEventListener("pagehide", () => {
     cancelMicRecording(true);
     clearTimeout(state.debugActionTimer);
     state.debugActionTimer = null;
+    closeWallpaperLottery();
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
@@ -3255,6 +3620,7 @@ function setupUI() {
       clearTimeout(state.randomActionTimer);
       state.randomActionTimer = null;
       if (state.scheduleNotebookOpen) closeScheduleNotebook();
+      if (!els.wallpaperLottery.hidden) closeWallpaperLottery();
     } else {
       renderer?.resumeVideo();
       schedulePoll(150);
@@ -3274,6 +3640,7 @@ async function init() {
     const { boot, anim, memes } = await loadInitialData();
     applyBootstrap(boot, anim, memes);
     renderer = new PetRenderer();
+    void applyWallpaper(state.wallpaper?.current);
     setupUI();
     setupPetInteraction();
     renderAllMessages();

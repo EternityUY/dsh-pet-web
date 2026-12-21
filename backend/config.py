@@ -137,6 +137,7 @@ class PetConfig(BaseModel):
     random_action_min_sec: int = Field(25, ge=3)
     random_action_max_sec: int = Field(70, ge=3)
     schedule_browse_chance: float = Field(0.18, ge=0.0, le=1.0)
+    wallpaper_change_chance: float = Field(0.1, ge=0.0, le=1.0)
     click_sound_enabled: bool = True
     click_sound_volume: float = Field(0.35, ge=0.0, le=1.0)
 
@@ -187,6 +188,18 @@ class ASRConfig(BaseModel):
     max_seconds: float = Field(30.0, ge=1.0, le=120.0)
 
 
+class WallpaperConfig(BaseModel):
+    enabled: bool = True
+    pool_size: int = Field(10, ge=2, le=40)
+    static_count: int = Field(5, ge=0, le=40)
+    dynamic_count: int = Field(5, ge=1, le=40)
+    static_max_age_days: int = Field(3, ge=1)
+    dynamic_max_age_days: int = Field(5, ge=1)
+    bing_timeout_sec: float = Field(8.0, ge=1.0, le=60.0)
+    refresh_delay_sec: int = Field(300, ge=0, le=3600)
+    llm_max_concurrent: int = Field(2, ge=1, le=4)
+
+
 class Config(BaseModel):
     app: AppInfo = Field(default_factory=AppInfo)
     server: ServerConfig = Field(default_factory=ServerConfig)
@@ -197,6 +210,7 @@ class Config(BaseModel):
     asr: ASRConfig = Field(default_factory=ASRConfig)
     night: NightConfig = Field(default_factory=NightConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
+    wallpaper: WallpaperConfig = Field(default_factory=WallpaperConfig)
 
     @property
     def llm_api_key(self) -> str:

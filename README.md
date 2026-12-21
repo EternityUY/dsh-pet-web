@@ -12,7 +12,8 @@
 - **夜间模式**：到点晚安/早安、全局静音、睡觉动画、夜间打扰小脾气；周末晚起时间独立
 - **日程系统**：事件模板/实例/日志三层、确定性补发、随机事件预案，以及模型日程工具（提醒/固定消息）
 - **日程查看与桌宠小本本**：页面右下角 `📒 日程` 打开只读查看器，可切换昨日/今天/明天/后天；空闲时桌宠会自己翻头顶小本本，固定尺寸、始终在头顶，先看今天再看明天，循环思考动画，悬停或按住会暂停，内部事件字号更小
-- **调试面板**：`🧪 调试` 可手动延迟 5 秒触发“自己翻看日程本”或“自己做个随机动作”
+- **壁纸池与头顶抽奖**：维持 5 张必应静态 + 5 张动态（含永久内置海面）的最佳努力；旧静态 3 天、旧动态 5 天自动归档到 `data/wallpapers/archive/`；动态壁纸由模型生成可运行的 HTML/CSS/Canvas，并在沙箱 iframe 中播放；抽奖时头顶显示 10 张缩略图，抽中哪张换哪张
+- **调试面板**：`🧪 调试` 可手动延迟 5 秒触发“自己翻看日程本”“自己做个随机动作”或“自己换背景”；换背景可勾选“触发更新壁纸”，同步刷新静态图库后再抽
 - 多设备同步：一台设备发消息，其他设备也会看到气泡和聊天记录
 - 纯 FastAPI + 原生 HTML/CSS/JS，无 Node 构建步骤
 
@@ -103,6 +104,17 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 - 小本本挂在旧随机动作定时器上；如果设置 `schedule.random_events_enabled=true` 后旧定时器被停用，这个自动翻日程也会一起停，手动打开 `📒 日程` 不受影响。
 - 调试：`🧪 调试` 打开调试面板，可手动延迟 5 秒触发“自己翻看日程本”或“自己做个随机动作”；连续点击以最后一次为准，触发失败会提示原因。
 - 回归测试：`python -m unittest discover -s tests`；测试使用临时 SQLite，不会碰 `data/pet.db`。
+
+## 壁纸池与头顶抽奖
+
+壁纸数据在 `data/wallpapers/`（不随 Git 提交）：
+
+- `pool.json`：当前壁纸、图库条目和归档记录；`active/static/` 放必应静态图，`active/dynamic/` 放模型生成的动态 HTML，`archive/` 放过期旧图（文件名只使用英文/ASCII）。
+- 目标池：5 张静态 + 5 张动态。内置“深海气泡”永久保留并计入 1 张动态；其余动态由 DeepSeek 生成自包含 HTML/CSS/JS/Canvas，首次生成后长期保留，超过 `wallpaper.dynamic_max_age_days`（默认 5 天）后归档。
+- 静态壁纸同时拉取必应归档接口的 `idx=0` 与 `idx=8` 两页，默认 3 天过期；过期不删除，归档保留。必应超时或不足时，会用模型生成的动态壁纸补足空位。
+- 正常换背景只使用当前图库；如果发现非当前壁纸过期或池子不满，会安排一条“更新壁纸”日程事件（`system.wallpaper_refresh` / `wallpaper.refresh`），延迟 `wallpaper.refresh_delay_sec`（默认 300 秒）异步执行，本次先用旧图库。
+- 调试勾选“触发更新壁纸”时，只同步刷新静态图库（必应），不刷新动态图库、不安排刷新事件；然后照常抽奖。动态壁纸始终通过 `sandbox="allow-scripts"` 的 iframe 播放，并注入 CSP，禁止联网、存储和跳转。
+- 旧随机动作定时器保持原有逻辑；每次触发时按 `pet.schedule_browse_chance`（默认 0.18）翻日程，按 `pet.wallpaper_change_chance`（默认 0.10）换背景，其余做随机动作。换背景失败会退回随机动作。
 
 ## 换成人设“小千”
 
@@ -233,6 +245,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | `pet.whisper_interval_sec` | 自动碎碎念间隔，默认 300 秒 |
 | `pet.random_action_min_sec/max_sec` | 随机小动作间隔 |
 | `pet.schedule_browse_chance` | 旧定时器每次随机时选择“翻日程”的概率，默认 `0.18`，`0` 可关闭 |
+| `pet.wallpaper_change_chance` | 旧定时器每次随机时选择“换背景”的概率，默认 `0.10`，`0` 可关闭 |
 | `pet.click_sound_enabled/volume` | 点击音效 |
 | `llm.model` | 默认 `deepseek-flash`；不要用 `deepseek-pro` |
 | `voice.enabled` | 总语音开关 |
@@ -252,6 +265,12 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | `schedule.retention_days` / `log_retention_days` | 事件实例与日志清理天数 |
 | `schedule.random_events_enabled` | 是否启用日程随机事件（默认 false，旧定时器保留） |
 | `schedule.model_tools_enabled` / `model_daily_create_limit` | 模型日程工具开关与每日创建上限 |
+| `wallpaper.enabled` | 壁纸池总开关；关闭后调试换背景和自动换背景都不可用 |
+| `wallpaper.pool_size` / `static_count` / `dynamic_count` | 目标池大小与静态/动态数量，默认 `10/5/5` |
+| `wallpaper.static_max_age_days` / `dynamic_max_age_days` | 静态/动态壁纸过期天数，默认 `3/5` |
+| `wallpaper.bing_timeout_sec` | 必应壁纸接口超时秒数，默认 `8` |
+| `wallpaper.refresh_delay_sec` | 发现需要更新后，刷新日程事件延迟秒数，默认 `300` |
+| `wallpaper.llm_max_concurrent` | 同时生成的动态壁纸数量上限，默认 `2` |
 | `memes.enabled` | 表情包总开关 |
 | `memes.packs` | 启用哪些表情模块；如 `["maid"]`，`["*"]` 全部，`[]` 一个都不用 |
 | `memes.chat_enabled` | 聊天时是否让模型选表情 |
@@ -271,6 +290,10 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | GET | `/api/memes` | 启用模块、完整图片库、模块元数据、图片 URL、情绪标签和开关 |
 | GET | `/api/state?client_id=` | 共享气泡、busy、下次碎碎念、聊天数 |
 | GET | `/api/schedule?start=YYYY-MM-DD&end=YYYY-MM-DD` | 只读日程范围查询，按天分组，包含内部事件；不传日期则查今天 |
+| GET | `/api/wallpapers` | 当前壁纸、图库、过期状态与是否需要更新 |
+| POST | `/api/wallpapers/draw` | `{"refresh_static":false}`；抽一张并切换，`/api/state` 会同步到其他页面；勾选调试更新时传 `true` |
+| GET | `/api/wallpapers/{id}/image` | 静态壁纸图片 |
+| GET | `/api/wallpapers/{id}/code` | 动态壁纸 HTML（已注入 CSP） |
 | GET | `/api/messages?after_id=&limit=` | 增量聊天记录 |
 | POST | `/api/chat` | `{"text":"...","client_id":"..."}` |
 | POST | `/api/asr` | 原始 16 kHz 单声道 int16 PCM，返回 `{"text":"..."}`；前端已处理 webm/mp4/wav 解码 |
@@ -292,6 +315,7 @@ dsh-pet-web/
     memes.py             表情清单、情绪关键词筛选、随机选图
     db.py                SQLite 聊天记录 / 日程 / 发送记录 / 清空序号
     schedule.py          Planner + Dispatcher、夜间事件链、提醒、日程工具
+    wallpapers.py        壁纸池、必应抓取、动态壁纸生成/校验/归档、异步刷新
     sentences.py         固定句池加载、按星期/时段加权选句
     llm.py               DeepSeek OpenAI 兼容客户端（支持原生工具调用）
     tts.py               Edge TTS 缓存、重试、备用音色
@@ -317,6 +341,7 @@ dsh-pet-web/
   data/
     pet.db               SQLite（自动创建）
     tts_cache/           TTS 缓存
+    wallpapers/          壁纸池、当前/历史壁纸与归档（自动创建，不提交）
 ```
 
 ## 已知限制

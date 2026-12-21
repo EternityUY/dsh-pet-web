@@ -150,6 +150,48 @@ input:focus-visible {
 }
 
 /* -----------------------------------------------------------------------
+   Wallpaper layer
+   ----------------------------------------------------------------------- */
+.wallpaper-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: #041321;
+}
+
+.wallpaper-layer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 50% 36%, transparent 34%, rgba(2, 10, 18, 0.46) 100%),
+    linear-gradient(180deg, rgba(2, 10, 18, 0.16), rgba(2, 10, 18, 0.3));
+}
+
+.wallpaper-layer img,
+.wallpaper-layer iframe {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.wallpaper-layer img {
+  object-fit: cover;
+}
+
+.wallpaper-layer iframe {
+  background: #041321;
+}
+
+/* -----------------------------------------------------------------------
    Top bar
    ----------------------------------------------------------------------- */
 .topbar {
@@ -1730,6 +1772,217 @@ input:focus-visible {
 }
 
 /* -----------------------------------------------------------------------
+   Head-top wallpaper lottery
+   ----------------------------------------------------------------------- */
+.wallpaper-lottery {
+  position: fixed;
+  z-index: 40;
+  width: min(286px, calc(100vw - 24px));
+  padding: 9px 10px 9px;
+  color: #eaf8ff;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 12% 0, rgba(73, 197, 255, 0.18), transparent 48%),
+    rgba(7, 26, 45, 0.9);
+  border: 1px solid rgba(133, 220, 255, 0.34);
+  border-radius: 16px;
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(14px) saturate(1.15);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  transform: translate(-50%, -100%);
+  transform-origin: 50% 100%;
+  animation: lotteryPop 0.28s ease-out both;
+}
+
+.wallpaper-lottery::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -7px;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+  background: rgba(7, 26, 45, 0.9);
+  border-right: 1px solid rgba(133, 220, 255, 0.34);
+  border-bottom: 1px solid rgba(133, 220, 255, 0.34);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.wallpaper-lottery-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: rgba(225, 246, 255, 0.9);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.wallpaper-lottery-spark {
+  color: #ffe39a;
+  font-size: 11px;
+}
+
+.wallpaper-lottery-dots {
+  margin-left: auto;
+  color: #7fe0ff;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  animation: lotteryDots 1.1s ease-in-out infinite;
+}
+
+.wallpaper-lottery-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.wallpaper-lottery-cell {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  opacity: 0.52;
+  background: rgba(32, 104, 148, 0.28);
+  border: 1px solid rgba(136, 218, 255, 0.13);
+  border-radius: 7px;
+  filter: saturate(0.72);
+  transition:
+    opacity 0.14s ease,
+    filter 0.14s ease,
+    transform 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.wallpaper-lottery-cell img,
+.wallpaper-lottery-frame,
+.wallpaper-lottery-ocean {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.wallpaper-lottery-cell img {
+  object-fit: cover;
+}
+
+.wallpaper-lottery-frame {
+  border: 0;
+  pointer-events: none;
+  background: #041321;
+}
+
+.wallpaper-lottery-ocean {
+  background:
+    radial-gradient(circle at 60% 16%, rgba(172, 242, 255, 0.6) 0 2px, transparent 3px),
+    radial-gradient(circle at 28% 62%, rgba(148, 232, 255, 0.4) 0 1.5px, transparent 2.5px),
+    linear-gradient(180deg, #0e4a73 0%, #082a46 58%, #031521 100%);
+  animation: lotteryOcean 4s ease-in-out infinite alternate;
+}
+
+.wallpaper-lottery-cell.is-loading::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 25%,
+    rgba(142, 231, 255, 0.2) 48%,
+    transparent 72%
+  );
+  transform: translateX(-100%);
+  animation: lotteryShimmer 1.2s linear infinite;
+}
+
+.wallpaper-lottery-cell.is-missing {
+  background:
+    linear-gradient(135deg, rgba(60, 160, 205, 0.26), rgba(8, 35, 58, 0.7));
+}
+
+.wallpaper-lottery-cell.is-win {
+  z-index: 1;
+  opacity: 1;
+  border-color: #a7edff;
+  filter: saturate(1.08);
+  box-shadow:
+    0 0 0 1px rgba(167, 237, 255, 0.55),
+    0 0 18px rgba(93, 215, 255, 0.5);
+  transform: scale(1.1);
+}
+
+.wallpaper-lottery.is-thinking .wallpaper-lottery-cell {
+  animation: lotteryTremble 0.22s ease-in-out infinite alternate;
+}
+
+.wallpaper-lottery-result {
+  margin-top: 7px;
+  overflow: hidden;
+  color: rgba(204, 236, 250, 0.84);
+  font-size: 9.5px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wallpaper-lottery.is-resolved .wallpaper-lottery-result {
+  color: #f7fdff;
+}
+
+.wallpaper-lottery.is-pending .wallpaper-lottery-dots {
+  animation-duration: 0.7s;
+}
+
+@keyframes lotteryPop {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-100% + 8px)) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -100%) scale(1);
+  }
+}
+
+@keyframes lotteryDots {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes lotteryShimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes lotteryTremble {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-1px);
+  }
+}
+
+@keyframes lotteryOcean {
+  from {
+    filter: brightness(0.9);
+  }
+  to {
+    filter: brightness(1.16);
+  }
+}
+
+/* -----------------------------------------------------------------------
    Debug panel
    ----------------------------------------------------------------------- */
 .debug-viewer {
@@ -1860,6 +2113,35 @@ input:focus-visible {
     background 0.15s ease,
     border-color 0.15s ease,
     transform 0.15s ease;
+}
+
+.debug-wallpaper-row {
+  display: grid;
+  gap: 5px;
+}
+
+.debug-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 71px;
+  color: rgba(190, 227, 247, 0.78);
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.debug-check input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: #5dd6ff;
+  cursor: pointer;
+}
+
+.debug-check:hover {
+  color: #effbff;
 }
 
 .debug-action:hover {
@@ -2022,6 +2304,11 @@ input:focus-visible {
     width: 40px;
     height: 40px;
     font-size: 20px;
+  }
+
+  .debug-check {
+    padding-left: 62px;
+    font-size: 11px;
   }
 }
 
