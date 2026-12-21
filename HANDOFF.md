@@ -46,7 +46,7 @@
   - `models/sensevoice/`：`tokens.txt` + `LICENSE`；`model.int8.onnx`（约 228 MB）不随 Git 提交
   - `assets/`：约 206 MB，动画/音效/字体/logo；`assets/memes/packs/` 下按模块放表情和 `pack.json`
   - `data/pet.db`：聊天记录与日程/发送记录；`data/tts_cache/`：TTS 缓存；`data/wallpapers/`：壁纸池/归档（自动创建，已在 `.gitignore`）
-- 前端静态资源查询串当前是 `?v=0.5.0.6`（壁纸池和调试换背景这版临时 bump，未改应用版本号）。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
+- 前端静态资源查询串当前是 `?v=0.5.0.7`（壁纸池、调试换背景和成功开心动画这版临时 bump，未改应用版本号）。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
 
 ## 3. 已实现功能
 
@@ -84,9 +84,10 @@
   - 前端：`PetRenderer` 增加 `sleeping` 保护，`enterSleep`（开始→循环）、`wakeUp`（起来→待机），睡眠中气泡/轮询不跳回 idle；夜间点击/拖拽/动作改打 `/api/disturb`；`state.nightMuted` 覆盖所有声音入口。
   - **日程查看器与桌宠小本本（v0.5.0.1）**：`GET /api/schedule?start=&end=` 只读查询 `event_occurrences`，按天返回，包含 `internal` 系统事件；`📒 日程` 按钮在 `💬 对话记录` 右侧，弹窗按昨日/今天/明天/后天切换；空闲时旧随机动作定时器按 `pet.schedule_browse_chance`（默认 0.18）选择“翻日程”，桌宠头顶显示小本本，循环思考动画，先翻今天再翻明天，自动滑一段停一下，鼠标悬停或手指按住暂停、移开继续，翻完自动收起。小本本固定宽度（`min(340px, 100vw - 32px)`），高度 `clamp(120px, 30vh, 240px)`，**始终在头顶，不再翻到脚下**；`.notebook-scroll` 在固定高度内滚动，不会只显示半截。内部事件字号压到标题 11px / 说明 9px，普通事件 11.5px / 9.5px；日程查看器内部事件标题 14px / 说明 11.5px。`schedule.random_events_enabled=true` 停用旧定时器时，自动翻日程也会一起停，手动查看器不受影响。
   - **调试面板（v0.5.0.2）**：`🧪 调试` 按钮在 `📒 日程` 右侧，打开深色调试弹窗；两个动作都是点击后延迟 5 秒触发一次：`自己翻看日程本`（绕过 `schedule_browse_chance`，但仍检查空闲/夜间等条件）和 `自己做个随机动作`（跳过随机等待间隔）。面板点击动作后自动关闭并 toast 提示；连续点击以最后一次为准；触发失败会 toast 说明原因。
-  - **壁纸池与头顶抽奖（v0.5.0.6）**：`backend/wallpapers.py` 维护 `data/wallpapers/pool.json`，目标 5 静态（必应，3 天过期）+ 5 动态（含永久内置 `builtin.ocean`，模型生成的自包含 HTML/CSS/JS/Canvas，5 天过期）。旧静态/旧动态都归档到 `data/wallpapers/archive/`，不删除；文件名和目录只用 ASCII。动态 HTML 经过禁用外链/网络/存储/跳转的校验，并注入 CSP，前端放在 `sandbox="allow-scripts"` 的 iframe 中。
+  - **壁纸池与头顶抽奖（v0.5.0.7）**：`backend/wallpapers.py` 维护 `data/wallpapers/pool.json`，目标 5 静态（必应，3 天过期）+ 5 动态（含永久内置 `builtin.ocean`，模型生成的自包含 HTML/CSS/JS/Canvas，5 天过期）。旧静态/旧动态都归档到 `data/wallpapers/archive/`，不删除；文件名和目录只用 ASCII。动态 HTML 经过禁用外链/网络/存储/跳转的校验，并注入 CSP，前端放在 `sandbox="allow-scripts"` 的 iframe 中。
   - 必应抓取同时请求 `HPImageArchive.aspx` 的 `idx=0` 和 `idx=8` 两页，默认超时 8 秒；失败/不足时用模型生成的动态壁纸补位。模型并发生成上限 `wallpaper.llm_max_concurrent=2`。
   - 正常换背景（旧随机动作定时器按 `pet.wallpaper_change_chance=0.10` 选择，或调试“自己换背景”）只用当前图库；若发现过期或池子不满，会写入 `system.wallpaper_refresh` / `wallpaper.refresh` 事件，延迟 `wallpaper.refresh_delay_sec=300` 秒异步更新。调试勾选“触发更新壁纸”时只同步刷新静态图库，不刷新动态、不安排事件。抽奖卡片在桌宠头顶，显示 10 张缩略图，抽中哪张换哪张；`/api/state` 会同步其他页面的当前壁纸。
+  - 换壁纸成功后，抽奖卡片收起，桌宠播放“点击回应-开心跃动”（回退顺序：挠痒咯咯笑、元气挥手）；正在聊天、拖拽或睡觉时不打断当前状态。旧随机动作定时器在 `wallpaperChanging` 期间也不会再触发。
 - **SenseVoice 语音输入**：
   - 电脑 `127.0.0.1`：直接 `getUserMedia` + MediaRecorder，录音结束自动识别并发送
   - 手机 HTTP：浏览器不允许直接开麦，点麦克风会走系统录音/文件选择，上传后识别并发送
@@ -160,7 +161,7 @@
   - LAN HTTP + filechooser 选择 WAV → `/api/asr` → 自动发送
 - `mov` 在 Chrome iPhone 模拟中能加载；**没有在真实 iPhone Safari 上实测**，如果用户反馈 iPhone 问题，需实机验证 HEVC alpha
 - v0.5.0 夜间/日程（前端 `?v=0.5.0.5`）：`python -m unittest discover -s tests -v` 10 项通过（临时 SQLite）；本轮已启动 8765，并用 Headless Chrome 验证：`📒 日程` 四个日期页签、昨日/今天/明天/后天切换、Esc 关闭、无 console error；用临时把旧定时器调到 3 秒、翻日程概率调到 1.0 的方式验证小本本自动打开、先今天再明天、自动滚动、悬停暂停/移开恢复、手机视口下手指按住暂停/抬起恢复且不拖拽桌宠、思考动画循环、翻完自动关闭。另用真实配置验证 `🧪 调试` 面板：动作列表、Esc/点击遮罩关闭、`自己翻看日程本` 点击后约 5 秒触发、`自己做个随机动作` 点击后约 5 秒触发随机动作，均无 console error；手机视口下调试弹窗无溢出。针对小本本位置和裁切，额外在 1280×900、1280×720、1366×768、390×844、844×390 下检查：`is-below` 已移除，小本本始终在宠物上方；尺寸固定为 340 宽、216–240 高（横屏 844×390 为 120 高），全部完整落在视口内；844×390 会允许盖住顶栏而不被裁切。测试后配置已恢复 `25/70/0.18`。**尚未做真实时间夜间链在浏览器端的完整切换实测**。
-- 壁纸池（前端 `?v=0.5.0.6`）：`pytest -q` 17 项通过；用真实必应和 DeepSeek 生成 5 静态 + 5 动态（4 个模型场景 + `builtin.ocean`）。Headless Chrome 1280×900 验证：调试勾选“触发更新壁纸”后 5 秒出现头顶 10 格抽奖卡片，卡片底边在宠物顶边上方约 8px，抽中动态后 `wallpaperFrame.srcdoc` 约 7.6KB 且正常播放，无 console/page error；同时确认静态图库被同步替换、没有安排 `wallpaper.refresh` 事件。390×844 手机视口下卡片完整落在视口内、同样在上方约 8px、10 格、无横向溢出。另用初始化注入 `Math.random=0` 把旧定时器固定到 25 秒、再改成 `0.25` 命中换背景区间的办法，验证旧定时器能直接触发抽奖（本轮选中一张必应静态图）。
+- 壁纸池（前端 `?v=0.5.0.7`）：`pytest -q` 17 项通过；用真实必应和 DeepSeek 生成 5 静态 + 5 动态（4 个模型场景 + `builtin.ocean`）。Headless Chrome 1280×900 验证：调试勾选“触发更新壁纸”后 5 秒出现头顶 10 格抽奖卡片，卡片底边在宠物顶边上方约 8px，抽中动态后 `wallpaperFrame.srcdoc` 约 7.6KB 且正常播放，无 console/page error；同时确认静态图库被同步替换、没有安排 `wallpaper.refresh` 事件。390×844 手机视口下卡片完整落在视口内、同样在上方约 8px、10 格、无横向溢出。另用初始化注入 `Math.random=0` 把旧定时器固定到 25 秒、再改成 `0.25` 命中换背景区间的办法，验证旧定时器能直接触发抽奖（本轮选中一张必应静态图）。换壁纸成功后确认 `videoA`/`videoB` 切到 `点击回应-开心跃动.webm` 且正在播放，抽奖卡片已收起。
 
 真实机器上已第一次跑过壁纸事件启动逻辑，但异步 300 秒事件本身的完整等待仍需真实时间验证。
 
