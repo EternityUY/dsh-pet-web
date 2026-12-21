@@ -17,6 +17,12 @@ CLICKS = [
 DRAG = ["被鼠标拖拽悬空反馈"]
 IMPACTS = ["碰撞回应-眩晕扶额"]
 THINKING = "工作状态-思考冒泡"
+SLEEP = {
+    "start": "睡觉-开始",
+    "loop": "睡觉-循环",
+    "wake": "睡觉-起来",
+}
+TEMPER = "点击回应-傲娇生气"
 WHISPER_ANIMATIONS = [
     "碎碎念-擦桌碎碎念",
     "碎碎念-发呆碎碎念",
@@ -153,6 +159,8 @@ def all_animation_names() -> list[str]:
     names.extend(DRAG)
     names.extend(IMPACTS)
     names.extend(WHISPER_ANIMATIONS)
+    names.extend(SLEEP.values())
+    names.append(TEMPER)
     names.append(THINKING)
     for category in CATEGORIES:
         names.extend(category["actions"])
@@ -168,6 +176,8 @@ def manifest() -> dict:
         "impacts": IMPACTS,
         "whisper": WHISPER_ANIMATIONS,
         "thinking": THINKING,
+        "sleep": SLEEP,
+        "temper": TEMPER,
         "categories": CATEGORIES,
         "actions": chat_action_names(),
         "click_sound": "/assets/sound/click-duck.wav",

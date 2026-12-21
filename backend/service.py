@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import time
@@ -15,6 +16,8 @@ from .config import Config
 from .db import Database
 from .llm import LLMClient, LLMError
 from .memes import MemePool
+from .schedule import ScheduleEngine
+from .sentences import SentencePool
 from .tts import TTSClient
 
 log = logging.getLogger("petweb.service")
@@ -43,19 +46,76 @@ class PetService:
         self.tts = tts
         self.assets_dir = assets_dir
         self.memes = MemePool(assets_dir / "memes", config.memes)
+        self.sentences = SentencePool.load(
+            assets_dir.parent / "content" / "sentences.json"
+        )
         self.chat_lock = asyncio.Lock()
         self.busy = False
-        self.latest_bubble: dict[str, Any] | None = None
+        self.latest_bubble: dict[str, Any] | None = self.db.latest_assistant()
+        self.latest_animation: dict[str, Any] | None = None
         self.clients: dict[str, float] = {}
         self.next_whisper_at = time.time() + config.pet.whisper_interval_sec
         self._task: asyncio.Task[None] | None = None
         self._stopping = False
         self._last_meme_name: str | None = None
         self._auto_meme_ready_at = 0.0
+        self.schedule = ScheduleEngine(
+            config,
+            db,
+            self.memes,
+            self.sentences,
+            llm,
+            has_active_client=self.has_active_client,
+            on_message=self._publish_message,
+            on_animation=self._publish_animation,
+        )
+
+    # ----- schedule callbacks -------------------------------------------
+    def _publish_message(self, message: dict[str, Any]) -> None:
+        self.latest_bubble = message
+
+    def _publish_animation(self, name: str, kind: str, occurrence_id: str) -> None:
+        try:
+            animation_id: Any = int(occurrence_id)
+        except (TypeError, ValueError):
+            animation_id = occurrence_id
+        self.latest_animation = {
+            "id": animation_id,
+            "name": name,
+            "kind": kind,
+            "created_at": time.time(),
+        }
+
+    @property
+    def legacy_whisper_enabled(self) -> bool:
+        schedule = self.config.schedule
+        return bool(
+            self.config.pet.whisper_enabled
+            and not (
+                schedule.random_events_enabled
+                and schedule.random_whisper_count > 0
+            )
+        )
+
+    @property
+    def legacy_random_action_enabled(self) -> bool:
+        schedule = self.config.schedule
+        return bool(
+            self.config.pet.random_action_enabled
+            and not (
+                schedule.random_events_enabled and schedule.random_action_count > 0
+            )
+        )
+
+    @property
+    def is_muted(self) -> bool:
+        return bool(self.schedule.muted)
 
     # ----- lifecycle -----------------------------------------------------
     async def start(self) -> None:
-        if self.config.pet.whisper_enabled and self._task is None:
+        self._stopping = False
+        await self.schedule.start()
+        if self.legacy_whisper_enabled and self._task is None:
             self._task = asyncio.create_task(self._whisper_loop(), name="pet-web-whisper")
 
     async def stop(self) -> None:
@@ -67,6 +127,7 @@ class PetService:
             except asyncio.CancelledError:
                 pass
             self._task = None
+        await self.schedule.stop()
 
     # ----- active clients ------------------------------------------------
     def touch_client(self, client_id: str | None) -> None:
@@ -97,6 +158,16 @@ class PetService:
             self.busy = True
             user_msg: dict[str, Any] | None = None
             try:
+                if self.schedule.night_active:
+                    user_msg = self.db.add_message("user", text, "chat")
+                    reply = self.schedule.disturb("chat", text=text)
+                    if reply is not None:
+                        self.latest_bubble = reply
+                    return {
+                        "user": user_msg,
+                        "assistant": reply,
+                        "night": self.schedule.public_state(),
+                    }
                 now = datetime.now()
                 history = self.db.get_recent_chat(self.config.pet.memory_rounds)
                 system = prompts.system_prompt(
@@ -105,6 +176,8 @@ class PetService:
                     now,
                     history_times=bool(history),
                 )
+                if self.config.schedule.model_tools_enabled:
+                    system += prompts.SCHEDULE_TOOL_INSTRUCTION
                 memes_allowed = bool(
                     self.config.memes.enabled and self.config.memes.chat_enabled
                 )
@@ -136,7 +209,7 @@ class PetService:
                     )
                 messages.append({"role": "user", "content": text + instruction})
 
-                raw = await self.llm.generate(system, messages)
+                raw = await self._generate_reply(system, messages)
                 cleaned, action = prompts.extract_chat_action(raw, names)
                 cleaned, meme = prompts.extract_chat_meme(cleaned, self.memes.names)
                 if not memes_allowed:
@@ -170,6 +243,116 @@ class PetService:
             finally:
                 self.busy = False
 
+    async def _generate_reply(
+        self, system: str, messages: list[dict[str, Any]]
+    ) -> str:
+        """Run the chat model, executing validated schedule tool calls inline."""
+
+        if not self.config.schedule.model_tools_enabled:
+            return await self.llm.generate(system, messages)
+
+        working = list(messages)
+        tools = self.schedule.tool_definitions()
+        last_content = ""
+        for _ in range(4):
+            message = await self.llm.complete(system, working, tools=tools)
+            content = str(message.get("content") or "")
+            raw_tool_calls = message.get("tool_calls")
+            tool_calls = raw_tool_calls if isinstance(raw_tool_calls, list) else []
+            if content:
+                last_content = content
+            if not tool_calls:
+                if content:
+                    return content
+                break
+            normalized_calls: list[dict[str, Any]] = []
+            for index, call in enumerate(tool_calls):
+                if len(normalized_calls) >= 5:
+                    break
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, dict):
+                    continue
+                name = str(function.get("name") or "")
+                if not name:
+                    continue
+                raw_arguments = function.get("arguments")
+                if raw_arguments is None:
+                    arguments_text = "{}"
+                elif isinstance(raw_arguments, str):
+                    arguments_text = raw_arguments
+                else:
+                    try:
+                        arguments_text = json.dumps(raw_arguments, ensure_ascii=False)
+                    except (TypeError, ValueError):
+                        arguments_text = "{}"
+                normalized_calls.append(
+                    {
+                        "id": str(call.get("id") or f"call_{len(working)}_{index}"),
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": arguments_text,
+                        },
+                    }
+                )
+            if not normalized_calls:
+                if content:
+                    return content
+                break
+            working.append(
+                {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": normalized_calls,
+                }
+            )
+            for call in normalized_calls:
+                function = call["function"]
+                name = function["name"]
+                try:
+                    arguments = json.loads(function["arguments"])
+                    if not isinstance(arguments, dict):
+                        raise ValueError("arguments must be an object")
+                except (TypeError, ValueError):
+                    result: dict[str, Any] = {
+                        "ok": False,
+                        "error": "invalid_arguments",
+                    }
+                else:
+                    try:
+                        result = self.schedule.tool_call(name, arguments)
+                    except Exception as exc:
+                        log.exception("schedule tool failed: %s", name)
+                        result = {
+                            "ok": False,
+                            "error": "tool_failed",
+                            "detail": str(exc),
+                        }
+                working.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call["id"],
+                        "content": json.dumps(result, ensure_ascii=False),
+                    }
+                )
+        if last_content:
+            return last_content
+        final = await self.llm.complete(system, working)
+        return str(final.get("content") or "……")
+
+    def disturb(
+        self, trigger: str, *, text: str = "", client_id: str | None = None
+    ) -> dict[str, Any] | None:
+        """Handle a physical/manual interaction; only night time replies."""
+
+        self.touch_client(client_id)
+        message = self.schedule.disturb(trigger, text=text)
+        if message is not None:
+            self.latest_bubble = message
+        return message
+
     def _maybe_auto_meme(self, user_text: str, reply_text: str) -> str | None:
         """Pick a meme for a clearly expressed emotion when the model didn't.
 
@@ -198,14 +381,23 @@ class PetService:
         return picked.name
 
     # ----- whisper -------------------------------------------------------
-    async def whisper(self, client_id: str | None = None) -> dict[str, Any]:
+    async def whisper(
+        self, client_id: str | None = None, *, manual: bool = True
+    ) -> dict[str, Any] | None:
         self.touch_client(client_id)
-        if not self.llm.available:
-            raise LLMError("还没有配置模型 API Key，请检查 .env 里的 DEEPSEEK_API_KEY")
 
         async with self.chat_lock:
             self.busy = True
             try:
+                if self.schedule.night_active:
+                    if not manual:
+                        return None
+                    message = self.schedule.disturb("whisper")
+                    if message is not None:
+                        self.latest_bubble = message
+                    return message
+                if not self.llm.available:
+                    raise LLMError("还没有配置模型 API Key，请检查 .env 里的 DEEPSEEK_API_KEY")
                 now = datetime.now()
                 system = prompts.system_prompt(
                     self.config.pet.persona,
@@ -250,7 +442,9 @@ class PetService:
             await asyncio.sleep(1.0)
             if self._stopping:
                 break
-            if not self.config.pet.whisper_enabled:
+            if not self.legacy_whisper_enabled:
+                continue
+            if self.schedule.night_active or self.schedule.muted:
                 continue
             if not self.llm.available or self.busy:
                 continue
@@ -259,7 +453,7 @@ class PetService:
             if time.time() < self.next_whisper_at:
                 continue
             try:
-                await self.whisper()
+                await self.whisper(manual=False)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -271,11 +465,13 @@ class PetService:
         now = time.time()
         self.touch_client(client_id)
         next_whisper_sec: int | None = None
-        if self.config.pet.whisper_enabled and self.llm.available:
+        if self.legacy_whisper_enabled and self.llm.available:
             next_whisper_sec = max(0, int(self.next_whisper_at - now))
         return {
             "latest_bubble": self.latest_bubble,
+            "latest_animation": self.latest_animation,
             "busy": self.busy,
+            "night": self.schedule.public_state(),
             "next_whisper_sec": next_whisper_sec,
             "active_clients": self.active_client_count(now),
             "chat_count": self.db.chat_count(),
@@ -309,7 +505,7 @@ class PetService:
 
     def bootstrap(self) -> dict[str, Any]:
         next_whisper_sec = None
-        if self.config.pet.whisper_enabled and self.llm.available:
+        if self.legacy_whisper_enabled and self.llm.available:
             next_whisper_sec = max(0, int(self.next_whisper_at - time.time()))
         return {
             "app": {
@@ -320,9 +516,9 @@ class PetService:
                 "name": self.config.pet.name,
                 "memory_rounds": self.config.pet.memory_rounds,
                 "chat_action_enabled": self.config.pet.chat_action_enabled,
-                "whisper_enabled": self.config.pet.whisper_enabled,
+                "whisper_enabled": self.legacy_whisper_enabled,
                 "whisper_interval_sec": self.config.pet.whisper_interval_sec,
-                "random_action_enabled": self.config.pet.random_action_enabled,
+                "random_action_enabled": self.legacy_random_action_enabled,
                 "random_action_min_sec": self.config.pet.random_action_min_sec,
                 "random_action_max_sec": self.config.pet.random_action_max_sec,
                 "click_sound_enabled": self.config.pet.click_sound_enabled,
@@ -349,6 +545,8 @@ class PetService:
             "latest_bubble_id": (
                 self.latest_bubble["id"] if self.latest_bubble is not None else None
             ),
+            "latest_animation": self.latest_animation,
+            "night": self.schedule.public_state(),
             "next_whisper_sec": next_whisper_sec,
             "chat_clear_seq": self.db.chat_clear_seq(),
             "formats": self.available_formats(),

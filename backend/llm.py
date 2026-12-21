@@ -32,7 +32,22 @@ class LLMClient:
     def available(self) -> bool:
         return bool(self.api_key and self.model and self.base_url)
 
-    async def generate(self, system: str, messages: list[dict[str, str]]) -> str:
+    async def generate(self, system: str, messages: list[dict[str, Any]]) -> str:
+        message = await self.complete(system, messages)
+        content = _message_content(message)
+        if not content:
+            raise LLMError("模型这次没有返回文本，再试一次吧")
+        return content
+
+    async def complete(
+        self,
+        system: str,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Return the raw assistant message (content and/or tool_calls)."""
+
         if not self.available:
             raise LLMError("还没有配置模型 API Key，请检查 .env 里的 DEEPSEEK_API_KEY")
 
@@ -42,6 +57,9 @@ class LLMClient:
             "temperature": self.config.llm.temperature,
             "stream": False,
         }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -80,28 +98,43 @@ class LLMClient:
             try:
                 data = response.json()
                 message = data["choices"][0]["message"]
-                content = message.get("content")
-                if isinstance(content, list):
-                    content = "".join(
-                        part.get("text", "")
-                        for part in content
-                        if isinstance(part, dict)
-                    )
-                content = (content or "").strip()
+                if not isinstance(message, dict):
+                    raise TypeError("assistant message is not an object")
+                content = _message_content(message)
+                tool_calls = message.get("tool_calls")
+                if not isinstance(tool_calls, list):
+                    tool_calls = None
             except (ValueError, KeyError, IndexError, TypeError) as exc:
                 log.warning("LLM returned an unexpected payload: %s", exc)
                 raise LLMError("模型返回了看不懂的内容") from exc
 
-            if not content:
+            if not content and not tool_calls:
                 usage = data.get("usage") if isinstance(data, dict) else None
                 log.warning("LLM returned no text (usage=%s)", usage)
                 raise LLMError("模型这次没有返回文本，再试一次吧")
-            return content
+            result: dict[str, Any] = {
+                "role": "assistant",
+                "content": content or None,
+            }
+            if tool_calls:
+                result["tool_calls"] = tool_calls
+            return result
 
         raise LLMError("模型暂时不可用，请稍后再试") from last_error
 
     async def close(self) -> None:
         await self.http.aclose()
+
+
+def _message_content(message: dict[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict)
+        )
+    return (content or "").strip() if isinstance(content, str) else ""
 
 
 def _error_detail(response: httpx.Response) -> str:

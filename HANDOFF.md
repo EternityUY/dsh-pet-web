@@ -1,4 +1,4 @@
-# dsh-pet-web 交接说明（v0.4.0）
+# dsh-pet-web 交接说明（v0.5.0）
 
 ## 0. 一句话
 
@@ -8,7 +8,7 @@
 
 - 工作目录：`C:\Users\uygm2\Project\Ai`
 - 项目目录：`C:\Users\uygm2\Project\Ai\dsh-pet-web`
-- Git 仓库：<https://github.com/EternityUY/dsh-pet-web>（public，分支 `main`）
+- Git 仓库：<https://github.com/EternityUY/dsh-pet-web>（public；主分支 `main`，当前开发分支 `feature/night-schedule-system`）
 - 仓库不提交 `.env`、`data/pet.db*`、`data/tts_cache/` 和 `models/sensevoice/model.int8.onnx`（约 228 MB）；新克隆要按 README 补模型
 - Python：`C:\Users\uygm2\Anaconda3\python.exe`
 - 监听：`0.0.0.0:8765`
@@ -19,7 +19,7 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
   ```
 - 服务可能已经在后台运行。**先 `GET /api/health` 检查**；如果 8765 已被占用，不要重复起第二个实例，先确认是不是它。
-- 本次交接时后台服务是 PID 33888（可能已变），版本 `0.4.0`；日志在 `C:\Users\uygm2\Project\Ai\.tmp\petweb-logs\`（`server.out.log` / `server.err.log`，UTF-8）。
+- 当前检查时后台服务未运行（之前 PID 33888）；版本 `0.5.0`；日志在 `C:\Users\uygm2\Project\Ai\.tmp\petweb-logs\`（`server.out.log` / `server.err.log`，UTF-8）。
 - Windows 防火墙已给 `Anaconda3\python.exe` 放行 Public 入站；不要随意改防火墙。
 
 ## 2. 技术栈与结构
@@ -34,16 +34,18 @@
   - `app.py`：FastAPI 入口、lifespan、所有 API、静态挂载、启动横幅
   - `backend/config.py`：`config.json` + `.env`
   - `backend/memes.py`：表情模块加载、启停、情绪关键词筛选、随机选图
-  - `backend/service.py`：聊天锁、记忆、碎碎念调度、多端共享状态、表情触发
-  - `backend/llm.py`：DeepSeek OpenAI 兼容客户端
+  - `backend/service.py`：聊天锁、记忆、碎碎念调度、多端共享状态、表情触发、日程接入
+  - `backend/schedule.py`：日程 Planner/Dispatcher、夜间事件链、提醒补发、模型日程工具
+  - `backend/sentences.py`：固定句池加载与按星期/时段选句
+  - `backend/llm.py`：DeepSeek OpenAI 兼容客户端（支持原生工具调用）
   - `backend/tts.py`：Edge TTS 缓存、重试、备用音色
   - `backend/asr.py`：SenseVoice + sherpa-onnx
-  - `backend/db.py`：SQLite，消息（含 `meme` 列）和 `chat_clear_seq`
+  - `backend/db.py`：SQLite，消息（含 `meme` 列）、`chat_clear_seq`、日程定义/实例/日志、发送记录、句子使用计数
   - `web/index.html` / `web/style.css` / `web/app.js`：双 video、气泡/聊天表情、灯箱
   - `models/sensevoice/`：`tokens.txt` + `LICENSE`；`model.int8.onnx`（约 228 MB）不随 Git 提交
   - `assets/`：约 206 MB，动画/音效/字体/logo；`assets/memes/packs/` 下按模块放表情和 `pack.json`
-  - `data/pet.db`：聊天记录；`data/tts_cache/`：TTS 缓存
-- 前端静态资源查询串当前是 `?v=0.4.0`。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
+  - `data/pet.db`：聊天记录与日程/发送记录；`data/tts_cache/`：TTS 缓存
+- 前端静态资源查询串当前是 `?v=0.5.0`。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
 
 ## 3. 已实现功能
 
@@ -68,6 +70,17 @@
   - DB：`messages.meme TEXT`，启动时用 `PRAGMA table_info` 检测后 `ALTER TABLE`，幂等迁移旧库
   - 前端：`GET /api/memes` → `state.memeIndex`（取 `library`）；头顶气泡 `.bubble-meme`、聊天 `.msg-meme`、灯箱 `#memeViewer`
   - 开关在 `config.json` 的 `memes` 段，可独立关闭聊天/碎碎念/情绪兜底，并调概率、冷却、候选数
+- **夜间模式与日程（v0.5.0）**：
+  - 新表 `event_definitions` / `event_occurrences` / `event_logs` / `send_records` / `sentence_usage`；所有建表/索引用 `IF NOT EXISTS`，旧库可原地升级。
+  - `backend/schedule.py` 是唯一状态翻转入口：`night.enter` / `mute.start` / `mute.end` / `night.exit` 事件驱动夜间、全局静音和睡觉标志；`reconcile_state` 只生成补齐事件，不直接改状态。
+  - 夜间事件链按 `config.night` 展开到未来多天；周末起床用 `weekend_end`，跨午夜按入睡日/起床日分别取日期。
+  - 固定句池 `content/sentences.json`，晚安/早安按星期和 `time_band` 过滤，每句可配表情；发送记录有 `(event_type, event_date)` 唯一约束，问候不会重复。
+  - 夜间打扰：点击/拖拽/聊天/语音输入/手动碎碎念/动作按钮不调 LLM，写 `chat` 消息 + 小脾气表情；冷却 50 秒、每晚最多 30 条、安全关键词改温和句。`mute.start` 前被打扰会取消并重排到 `now+600s`，若超过 `mute.end` 则当晚不再静音。
+  - 全局静音独立于用户 `soundEnabled`；服务端 `/api/tts` 返回 423，前端所有声音入口（含手动 `force`）都拦截，声音按钮显示“夜间静音中”。
+  - 提醒错过 grace 后在 6 小时窗口内生成补发实例；问候超时不补发。日程维护每 03:30 清理旧实例/日志。
+  - 模型日程工具：`schedule_get_context` / `list_events` / `create_event` / `update_event` / `cancel_event`，只允许 `reminder` / `message.fixed`，需结束条件，保护系统事件，每日创建上限 10。重复事件按“下一个发生时段”起算，当天时间已过时不会立刻补发；原生 function calling 与后端校验字段见 `backend/schedule.py`。
+  - 随机日程默认关闭（`schedule.random_events_enabled=false`），旧白天碎碎念/随机动作定时器保留；设为 true 且数量 >0 时自动停用同类旧定时器，避免双触发。
+  - 前端：`PetRenderer` 增加 `sleeping` 保护，`enterSleep`（开始→循环）、`wakeUp`（起来→待机），睡眠中气泡/轮询不跳回 idle；夜间点击/拖拽/动作改打 `/api/disturb`；`state.nightMuted` 覆盖所有声音入口。
 - **SenseVoice 语音输入**：
   - 电脑 `127.0.0.1`：直接 `getUserMedia` + MediaRecorder，录音结束自动识别并发送
   - 手机 HTTP：浏览器不允许直接开麦，点麦克风会走系统录音/文件选择，上传后识别并发送
@@ -135,6 +148,7 @@
   - localhost + Chrome 假麦克风 → 录音 → `/api/asr` → 自动发送
   - LAN HTTP + filechooser 选择 WAV → `/api/asr` → 自动发送
 - `mov` 在 Chrome iPhone 模拟中能加载；**没有在真实 iPhone Safari 上实测**，如果用户反馈 iPhone 问题，需实机验证 HEVC alpha
+- v0.5.0 夜间/日程：`python -m unittest discover -s tests -v` 9 项通过（临时 SQLite）；本轮未启动 8765 服务，也没有做浏览器端夜间切换实测，启动后需补一次真实时间/手动改配置的夜间链回归
 
 测试注意：
 

@@ -54,6 +54,12 @@ class ClientRequest(BaseModel):
     client_id: str | None = None
 
 
+class DisturbRequest(BaseModel):
+    trigger: str
+    client_id: str | None = None
+    text: str | None = None
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     _log_missing_animations()
@@ -121,6 +127,7 @@ async def health() -> dict:
         "formats": service.available_formats(),
         "meme_count": len(service.memes.entries),
         "chat_count": database.chat_count(),
+        "night": service.schedule.public_state(),
     }
 
 
@@ -212,6 +219,23 @@ async def whisper(request: ClientRequest | None = None) -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@app.post("/api/disturb")
+async def disturb(request: DisturbRequest) -> dict:
+    trigger = (request.trigger or "").strip().lower()
+    if trigger not in ("click", "drag", "chat", "voice", "whisper", "action"):
+        raise HTTPException(status_code=400, detail="未知的打扰类型")
+    message = service.disturb(
+        trigger,
+        text=request.text or "",
+        client_id=request.client_id,
+    )
+    return {
+        "ok": True,
+        "message": message,
+        "night": service.schedule.public_state(),
+    }
+
+
 @app.post("/api/clear")
 async def clear() -> dict:
     result = await service.clear()
@@ -223,6 +247,8 @@ async def text_to_speech(
     text: str = Query(..., min_length=1, max_length=500),
     voice: str | None = Query(default=None),
 ) -> Response:
+    if service.is_muted:
+        raise HTTPException(status_code=423, detail="夜间静音中")
     if not tts.available:
         raise HTTPException(status_code=503, detail="语音合成没有开启")
     clean = prompts.strip_action_tags(text)

@@ -119,6 +119,10 @@ const state = {
   micFallbackHintShown: false,
   soundEnabled: safeGet("petweb.sound") !== "0",
   soundUnlocked: false,
+  nightActive: false,
+  nightMuted: false,
+  sleeping: false,
+  seenAnimationId: null,
   clickSoundEnabled: true,
   clickSoundVolume: 0.35,
   clickSoundUrl: "/assets/sound/click-duck.wav",
@@ -152,6 +156,8 @@ const state = {
     impact: "碰撞回应-眩晕扶额",
     clicks: [],
     whisper: [],
+    sleep: { start: "", loop: "", wake: "" },
+    temper: "",
     categories: [],
     actions: [],
     actionSet: new Set(),
@@ -286,9 +292,6 @@ function updateStatus() {
   if (state.offline) {
     els.statusText.textContent = "离线";
     els.status.title = "连接断开，正在重试";
-  } else if (!state.llmAvailable) {
-    els.statusText.textContent = "模型未配置";
-    els.status.title = "请在 .env 配置 DEEPSEEK_API_KEY";
   } else if (state.micRecording) {
     els.statusText.textContent = "聆听中…";
     els.status.title = "正在录音，再点一下麦克风结束";
@@ -298,6 +301,17 @@ function updateStatus() {
   } else if (busy) {
     els.statusText.textContent = "思考中…";
     els.status.title = "正在生成回复";
+  } else if (state.sleeping) {
+    els.statusText.textContent = "睡觉中…";
+    els.status.title = state.nightMuted
+      ? "夜间静音中，别吵醒她"
+      : "还在睡，快到起床时间了";
+  } else if (state.nightActive) {
+    els.statusText.textContent = "夜间";
+    els.status.title = "夜间模式，点击会触发她的小脾气";
+  } else if (!state.llmAvailable) {
+    els.statusText.textContent = "模型未配置";
+    els.status.title = "请在 .env 配置 DEEPSEEK_API_KEY";
   } else {
     els.statusText.textContent = "在线";
     els.status.title = "服务连接正常";
@@ -305,9 +319,15 @@ function updateStatus() {
 }
 
 function updateSoundUI() {
-  els.soundIcon.textContent = state.soundEnabled ? "🔊" : "🔇";
-  els.soundBtn.title = state.soundEnabled ? "关闭声音" : "开启声音";
-  els.soundBtn.setAttribute("aria-label", state.soundEnabled ? "关闭声音" : "开启声音");
+  if (state.nightMuted) {
+    els.soundIcon.textContent = "🌙";
+    els.soundBtn.title = "夜间静音中";
+    els.soundBtn.setAttribute("aria-label", "夜间静音中");
+  } else {
+    els.soundIcon.textContent = state.soundEnabled ? "🔊" : "🔇";
+    els.soundBtn.title = state.soundEnabled ? "关闭声音" : "开启声音";
+    els.soundBtn.setAttribute("aria-label", state.soundEnabled ? "关闭声音" : "开启声音");
+  }
   els.soundBtn.setAttribute("aria-pressed", String(state.soundEnabled));
 }
 
@@ -355,6 +375,14 @@ function updateChatMeta() {
 }
 
 function updateWhisperTitle() {
+  if (state.nightActive) {
+    els.whisperBtn.title = state.sleeping
+      ? state.nightMuted
+        ? "夜间静音中，点一下会收到她困困的小脾气"
+        : "还在睡，点一下会收到她困困的小脾气"
+      : "夜间模式，点一下算打扰";
+    return;
+  }
   if (!state.whisperEnabled) {
     els.whisperBtn.title = "自动碎碎念已关闭";
     return;
@@ -391,6 +419,7 @@ function onUserGesture() {
 }
 
 function unlockAudio() {
+  if (state.nightMuted) return;
   if (state.soundUnlocked || !state.soundEnabled) return;
   ensureAudioObjects();
   state.soundUnlocked = true;
@@ -459,6 +488,7 @@ function stopSpeech() {
 }
 
 function fallbackSpeech(text) {
+  if (state.nightMuted) return;
   if (!("speechSynthesis" in window)) return;
   try {
     const utterance = new SpeechSynthesisUtterance(text);
@@ -479,6 +509,7 @@ function fallbackSpeech(text) {
 }
 
 async function speakText(text, { force = false } = {}) {
+  if (state.nightMuted) return;
   if (!state.voiceEnabled || !text || !text.trim()) return;
   if (!force && !state.soundEnabled) return;
   ensureAudioObjects();
@@ -493,6 +524,10 @@ async function speakText(text, { force = false } = {}) {
   try {
     const response = await fetch(url, { signal: controller.signal });
     if (seq !== speechSeq) return;
+    if (response.status === 423) {
+      applyNightState({ active: true, muted: true, sleeping: true });
+      return;
+    }
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
       throw new Error(data.detail || `语音合成失败（HTTP ${response.status}）`);
@@ -533,6 +568,7 @@ async function speakText(text, { force = false } = {}) {
 
 function autoSpeakBubble(msg) {
   if (!msg || !msg.content) return;
+  if (state.nightMuted) return;
   if (msg.kind === "whisper" && !state.voiceWhisperEnabled) return;
   if (!state.soundEnabled || !state.voiceEnabled) return;
   speakText(msg.content);
@@ -543,6 +579,7 @@ function speakBubble() {
 }
 
 function playClickSound() {
+  if (state.nightMuted) return;
   if (!state.soundEnabled || !state.clickSoundEnabled) return;
   ensureAudioObjects();
   if (!clickAudio) return;
@@ -563,6 +600,9 @@ function toggleSound() {
   if (!state.soundEnabled) {
     stopSpeech();
     showToast("声音已关闭");
+  } else if (state.nightMuted) {
+    unlockAudio();
+    showToast("已打开声音开关，但夜间静音中仍保持安静");
   } else {
     unlockAudio();
     showToast("声音已开启");
@@ -637,6 +677,10 @@ function applyBootstrap(boot, anim, memes) {
     typeof boot.next_whisper_sec === "number" ? boot.next_whisper_sec : null;
   state.soundEnabled = safeGet("petweb.sound") !== "0";
   state.soundUnlocked = false;
+  state.nightActive = Boolean(boot.night?.active);
+  state.nightMuted = Boolean(boot.night?.muted);
+  state.sleeping = Boolean(boot.night?.sleeping || boot.night?.muted);
+  state.seenAnimationId = boot.latest_animation?.id ?? null;
 
   const idle = (anim.idle && anim.idle[0]) || "待机呼吸休闲";
   const thinking = anim.thinking || "工作状态-思考冒泡";
@@ -644,11 +688,29 @@ function applyBootstrap(boot, anim, memes) {
   const impact = (anim.impacts && anim.impacts[0]) || "碰撞回应-眩晕扶额";
   const clicks = Array.isArray(anim.clicks) ? anim.clicks.slice() : [];
   const whisper = Array.isArray(anim.whisper) ? anim.whisper.slice() : [];
+  const sleep = {
+    start: anim.sleep?.start || "",
+    loop: anim.sleep?.loop || "",
+    wake: anim.sleep?.wake || "",
+  };
+  const temper = anim.temper || "";
   const categories = Array.isArray(anim.categories) ? anim.categories.slice() : [];
   const actions = Array.isArray(anim.actions) ? anim.actions.slice() : [];
   const actionSet = new Set(actions);
   const allNames = new Set();
-  for (const name of [idle, thinking, drag, impact, ...clicks, ...whisper, ...actions]) {
+  for (const name of [
+    idle,
+    thinking,
+    drag,
+    impact,
+    ...clicks,
+    ...whisper,
+    sleep.start,
+    sleep.loop,
+    sleep.wake,
+    temper,
+    ...actions,
+  ]) {
     if (name) allNames.add(name);
   }
   for (const category of categories) {
@@ -661,6 +723,8 @@ function applyBootstrap(boot, anim, memes) {
     impact,
     clicks,
     whisper,
+    sleep,
+    temper,
     categories,
     actions,
     actionSet,
@@ -753,6 +817,9 @@ class PetRenderer {
     this.impactName = state.initial.impact;
     this.clickNames = state.initial.clicks;
     this.whisperNames = state.initial.whisper;
+    this.sleepNames = state.initial.sleep || { start: "", loop: "", wake: "" };
+    this.temperName = state.initial.temper || "";
+    this.sleeping = Boolean(state.sleeping);
     this.actionNames = state.initial.actionSet;
     this.allNames = state.initial.allNames;
 
@@ -883,7 +950,12 @@ class PetRenderer {
     } else {
       window.addEventListener("resize", () => this.handleResize());
     }
-    const ok = await this.playClip(this.idleName, { loop: true, initial: true });
+    const initialName =
+      this.sleeping && this.hasClip(this.sleepNames.loop)
+        ? this.sleepNames.loop
+        : this.idleName;
+    this.mode = this.sleeping ? "sleep" : "idle";
+    const ok = await this.playClip(initialName, { loop: true, initial: true });
     if (!ok) {
       els.petLoading.hidden = true;
       els.petError.hidden = false;
@@ -1023,8 +1095,78 @@ class PetRenderer {
     }
   }
 
+  async playSleepLoop() {
+    if (!this.sleeping) return;
+    const loop = this.sleepNames.loop;
+    if (!loop || !this.hasClip(loop)) {
+      console.warn("睡眠循环动画缺失", loop);
+      return;
+    }
+    const op = ++this.op;
+    this.mode = "sleep";
+    const ok = await this.playClip(loop, { loop: true });
+    if (op !== this.op) return;
+    if (!ok) {
+      els.petError.hidden = false;
+    }
+  }
+
+  async enterSleep() {
+    this.sleeping = true;
+    if (this.mode === "drag") return;
+    if (this.mode === "sleep" || this.mode === "sleep-start") return;
+    const op = ++this.op;
+    const start = this.sleepNames.start;
+    if (start && this.hasClip(start)) {
+      this.mode = "sleep-start";
+      const ok = await this.playClip(start, {
+        once: true,
+        onEnded: () => {
+          if (op !== this.op) return;
+          if (!this.sleeping) return;
+          this.playSleepLoop();
+        },
+      });
+      if (op !== this.op) return;
+      if (!ok) this.playSleepLoop();
+    } else {
+      this.playSleepLoop();
+    }
+  }
+
+  async wakeUp() {
+    this.sleeping = false;
+    if (this.mode === "drag") return;
+    const op = ++this.op;
+    const wake = this.sleepNames.wake;
+    if (wake && this.hasClip(wake)) {
+      this.mode = "wake";
+      const ok = await this.playClip(wake, {
+        once: true,
+        onEnded: () => {
+          if (op !== this.op) return;
+          if (this.sleeping) return;
+          this.mode = "idle";
+          this.playIdle();
+        },
+      });
+      if (op !== this.op) return;
+      if (!ok) {
+        this.mode = "idle";
+        this.playIdle();
+      }
+    } else {
+      this.mode = "idle";
+      this.playIdle();
+    }
+  }
+
   async playIdle() {
     if (this.mode === "drag") return;
+    if (this.sleeping) {
+      this.playSleepLoop();
+      return;
+    }
     const op = ++this.op;
     this.mode = "idle";
     const ok = await this.playClip(this.idleName, { loop: true });
@@ -1035,6 +1177,7 @@ class PetRenderer {
   }
 
   async playThinking() {
+    if (this.sleeping) return;
     if (this.mode === "drag") return;
     const op = ++this.op;
     this.mode = "thinking";
@@ -1048,7 +1191,8 @@ class PetRenderer {
 
   async playAction(name, { source = "action" } = {}) {
     if (!this.hasClip(name)) {
-      this.playIdle();
+      if (this.sleeping) this.playSleepLoop();
+      else this.playIdle();
       return false;
     }
     if (this.mode === "drag") {
@@ -1062,14 +1206,22 @@ class PetRenderer {
       onEnded: () => {
         if (op !== this.op) return;
         if (this.mode !== "action") return;
-        this.mode = "idle";
-        this.playIdle();
+        if (this.sleeping) {
+          this.playSleepLoop();
+        } else {
+          this.mode = "idle";
+          this.playIdle();
+        }
       },
     });
     if (op !== this.op) return false;
     if (!ok) {
-      this.mode = "idle";
-      this.playIdle();
+      if (this.sleeping) {
+        this.playSleepLoop();
+      } else {
+        this.mode = "idle";
+        this.playIdle();
+      }
       return false;
     }
     return true;
@@ -1091,10 +1243,12 @@ class PetRenderer {
     if (this.mode !== "drag") return;
     const pending = this.pendingAction;
     this.pendingAction = null;
-    this.mode = "idle";
     if (pending) {
       this.playAction(pending, { source: "pending" });
+    } else if (this.sleeping) {
+      this.playSleepLoop();
     } else {
+      this.mode = "idle";
       this.playIdle();
     }
   }
@@ -1283,6 +1437,9 @@ function setupPetInteraction() {
     }
     renderer.endDrag();
     startPhysics(vx * 0.9, vy * 0.9);
+    if (!cancelled && state.nightActive) {
+      void notifyDisturb("drag");
+    }
   };
 
   els.pet.addEventListener("pointerdown", (event) => {
@@ -1348,8 +1505,66 @@ function setupPetInteraction() {
   });
 }
 
+function applyNightState(night) {
+  if (!night) return;
+  const nextActive = Boolean(night.active);
+  const nextMuted = Boolean(night.muted);
+  const nextSleeping = Boolean(night.sleeping || night.muted);
+  const wasActive = state.nightActive;
+  const wasMuted = state.nightMuted;
+  const wasSleeping = state.sleeping;
+  state.nightActive = nextActive;
+  state.nightMuted = nextMuted;
+  state.sleeping = nextSleeping;
+
+  if (nextMuted && !wasMuted) {
+    stopSpeech();
+  }
+  if (renderer) {
+    if (nextSleeping && !wasSleeping) {
+      renderer.enterSleep();
+    } else if (!nextSleeping && wasSleeping) {
+      renderer.wakeUp();
+    }
+  }
+  if (nextActive) {
+    clearTimeout(state.randomActionTimer);
+    state.randomActionTimer = null;
+  } else if (wasActive) {
+    scheduleRandomAction();
+  }
+  updateSoundUI();
+  updateStatus();
+  updateWhisperTitle();
+}
+
+async function notifyDisturb(trigger) {
+  if (!state.nightActive) return null;
+  try {
+    const data = await fetchJSON("/api/disturb", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trigger, client_id: CLIENT_ID }),
+    });
+    if (data.night) applyNightState(data.night);
+    if (data.message) {
+      handleIncomingBubble(data.message, { source: "disturb" });
+      autoSpeakBubble(data.message);
+    }
+    return data.message || null;
+  } catch (error) {
+    console.warn("disturb request failed", error);
+    return null;
+  }
+}
+
 function handlePetClick() {
   unlockAudio();
+  if (state.nightActive) {
+    playClickSound();
+    void notifyDisturb("click");
+    return;
+  }
   playClickSound();
   if (renderer) renderer.tapBounce();
   if (!renderer) return;
@@ -1396,6 +1611,10 @@ function pickRandomAction() {
 
 function triggerRandomAction({ silent = false } = {}) {
   if (!renderer) return;
+  if (state.nightActive) {
+    if (!silent) void notifyDisturb("action");
+    return;
+  }
   if (renderer.mode === "drag") return;
   if (state.sending || state.whispering) {
     if (!silent) showToast("她正在想事情，稍等一下");
@@ -1412,13 +1631,20 @@ function triggerRandomAction({ silent = false } = {}) {
 function scheduleRandomAction(delayMs) {
   clearTimeout(state.randomActionTimer);
   state.randomActionTimer = null;
+  if (state.nightActive) return;
   if (!state.randomActionEnabled || !state.initial.categories.length) return;
   if (document.hidden) return;
   const min = Math.max(3, state.randomActionMin);
   const max = Math.max(min, state.randomActionMax);
   const wait = delayMs ?? randInt(min, max) * 1000;
   state.randomActionTimer = setTimeout(() => {
-    if (!document.hidden && renderer && renderer.mode === "idle" && !physics.active) {
+    if (
+      !state.nightActive &&
+      !document.hidden &&
+      renderer &&
+      renderer.mode === "idle" &&
+      !physics.active
+    ) {
       if (!state.sending && !state.whispering && !state.busy) {
         triggerRandomAction({ silent: true });
       }
@@ -1657,7 +1883,12 @@ function handleIncomingBubble(msg, { source = "state" } = {}) {
   showBubble(msg);
   if (msg.action && renderer?.hasClip(msg.action)) {
     renderer.playAction(msg.action, { source });
-  } else if (renderer) {
+  } else if (
+    renderer &&
+    renderer.mode !== "wake" &&
+    renderer.mode !== "sleep" &&
+    renderer.mode !== "sleep-start"
+  ) {
     renderer.playIdle();
   }
   if (msg.kind === "whisper") {
@@ -1999,7 +2230,7 @@ async function sendChat() {
     showToast("先说点什么吧");
     return;
   }
-  if (!state.llmAvailable) {
+  if (!state.llmAvailable && !state.nightActive) {
     showToast("模型还没配置好，请检查 .env 里的 DEEPSEEK_API_KEY", "error", 4500);
     return;
   }
@@ -2022,7 +2253,7 @@ async function sendChat() {
   els.chatList.appendChild(pendingElement);
   updateEmptyChat();
   scrollChatToBottom(true);
-  renderer?.playThinking();
+  if (!state.nightActive) renderer?.playThinking();
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 220000);
@@ -2046,12 +2277,11 @@ async function sendChat() {
       return;
     }
     if (data.user) addMessage(data.user, { forceScroll: true });
+    if (data.night) applyNightState(data.night);
     if (data.assistant) {
       addMessage(data.assistant, { forceScroll: true });
       handleIncomingBubble(data.assistant, { source: "response" });
-      if (state.voiceEnabled && state.soundEnabled) {
-        speakText(data.assistant.content);
-      }
+      autoSpeakBubble(data.assistant);
     }
     if (renderer?.mode === "thinking") renderer.playIdle();
     updateChatMeta();
@@ -2083,7 +2313,7 @@ async function triggerWhisper() {
     showToast("等她把手头的事做完吧");
     return;
   }
-  if (!state.llmAvailable) {
+  if (!state.llmAvailable && !state.nightActive) {
     showToast("模型还没配置好，请检查 .env 里的 DEEPSEEK_API_KEY", "error", 4500);
     return;
   }
@@ -2095,7 +2325,7 @@ async function triggerWhisper() {
   els.whisperBtn.disabled = true;
   updateMicUI();
   updateStatus();
-  renderer?.playThinking();
+  if (!state.nightActive) renderer?.playThinking();
   try {
     const data = await fetchJSON("/api/whisper", {
       method: "POST",
@@ -2104,6 +2334,7 @@ async function triggerWhisper() {
     });
     if (data.message) {
       const displayed = handleIncomingBubble(data.message, { source: "response" });
+      if (state.nightActive) autoSpeakBubble(data.message);
       if (!displayed && renderer?.mode === "thinking") renderer.playIdle();
     }
   } catch (error) {
@@ -2165,6 +2396,7 @@ async function pollState() {
   state.busy = Boolean(data.busy);
   state.nextWhisperSec =
     typeof data.next_whisper_sec === "number" ? data.next_whisper_sec : null;
+  if (data.night) applyNightState(data.night);
   updateStatus();
   updateWhisperTitle();
 
@@ -2187,12 +2419,28 @@ async function pollState() {
   state.serverChatMaxId = Number(data.chat_max_id ?? 0);
   updateChatMeta();
 
+  if (
+    data.latest_animation &&
+    data.latest_animation.id !== undefined &&
+    data.latest_animation.name &&
+    String(data.latest_animation.id) !== String(state.seenAnimationId)
+  ) {
+    state.seenAnimationId = data.latest_animation.id;
+    if (
+      !state.nightActive &&
+      renderer?.hasClip(data.latest_animation.name)
+    ) {
+      renderer.playAction(data.latest_animation.name, { source: "schedule" });
+    }
+  }
+
   if (data.latest_bubble && Number(data.latest_bubble.id) !== Number(state.seenBubbleId)) {
     handleIncomingBubble(data.latest_bubble, { source: "state" });
   } else if (
     state.busy &&
     !wasBusy &&
     !state.localBusy &&
+    !state.nightActive &&
     renderer?.mode === "idle"
   ) {
     renderer.playThinking();
@@ -2325,7 +2573,7 @@ async function init() {
     setTimeout(() => {
       els.boot.hidden = true;
     }, 420);
-    if (!state.llmAvailable) {
+    if (!state.llmAvailable && !state.nightActive) {
       showToast("模型还没配置好：请检查 .env 里的 DEEPSEEK_API_KEY", "error", 6000);
     } else if (state.asrEnabled && !state.asrAvailable) {
       showToast("语音识别模型没装好，先用文字聊；检查 models/sensevoice", "error", 6000);

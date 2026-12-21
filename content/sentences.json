@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "note": "固定句池：晚安 / 早安按星期与时段过滤；小脾气按触发方式过滤。修改后重启服务生效。",
+  "greetings": [
+    {"id": "gn_general_01", "text": "晚安，主人。把一天的疲惫都留在被窝外面吧。", "slot": "goodnight", "weekdays": [], "time_band": "any", "meme_names": ["深度睡眠", "丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+    {"id": "gn_general_02", "text": "夜深了，主人。手机先放下，眼睛也该休息啦。", "slot": "goodnight", "weekdays": [], "time_band": "any", "meme_names": ["深度睡眠", "可爱"], "weight": 1.0, "enabled": true},
+    {"id": "gn_general_03", "text": "主人，晚安。辛苦了一天，好好睡一觉吧。", "slot": "goodnight", "weekdays": [], "time_band": "any", "meme_names": ["深度睡眠", "丛雨被摸头"], "weight": 1.0, "enabled": true},
+    {"id": "gn_general_04", "text": "该睡啦，主人。剩下的心事，等醒来再慢慢说。", "slot": "goodnight", "weekdays": [], "time_band": "any", "meme_names": ["深度睡眠", "丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+    {"id": "gn_general_05", "text": "晚安，主人。被子盖好，别着凉了。", "slot": "goodnight", "weekdays": [], "time_band": "any", "meme_names": ["可爱", "丛雨被摸头"], "weight": 1.0, "enabled": true},
+    {"id": "gn_general_06", "text": "主人，夜深了。关掉屏幕，闭上眼睛吧。", "slot": "goodnight", "weekdays": [], "time_band": "any", "meme_names": ["深度睡眠"], "weight": 1.0, "enabled": true},
+    {"id": "gn_general_07", "text": "晚安呀，主人。愿你这一觉睡得安稳，做个好梦。", "slot": "goodnight", "weekdays": [], "time_band": "any", "meme_names": ["深度睡眠", "丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+    {"id": "gn_general_08", "text": "主人，该休息了。我一直在这里守着你。", "slot": "goodnight", "weekdays": [], "time_band": "any", "meme_names": ["可爱", "丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+    {"id": "gn_general_09", "text": "晚安，主人。谢谢你愿意陪着我。", "slot": "goodnight", "weekdays": [], "time_band": "any", "meme_names": ["丛雨闭眼微笑", "可爱"], "weight": 1.0, "enabled": true},
+
+    {"id": "gn_mon_01", "text": "周一啦，主人。夜深了，快去休息吧。", "slot": "goodnight", "weekdays": [1], "time_band": "any", "meme_names": ["深度睡眠"], "weight": 1.0, "enabled": true},
+    {"id": "gn_tue_01", "text": "周二啦，主人。把手机放下，去睡吧。", "slot": "goodnight", "weekdays": [2], "time_band": "any", "meme_names": ["深度睡眠", "可爱"], "weight": 1.0, "enabled": true},
+    {"id": "gn_wed_01", "text": "周三啦，主人。时间不早了，去睡吧。", "slot": "goodnight", "weekdays": [3], "time_band": "any", "meme_names": ["深度睡眠"], "weight": 1.0, "enabled": true},
+    {"id": "gn_thu_01", "text": "周四啦，主人。早点休息，别熬太晚。", "slot": "goodnight", "weekdays": [4], "time_band": "any", "meme_names": ["深度睡眠", "丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+    {"id": "gn_fri_01", "text": "周五啦，主人。该睡啦，其他的事白天再说。", "slot": "goodnight", "weekdays": [5], "time_band": "any", "meme_names": ["深度睡眠", "可爱"], "weight": 1.0, "enabled": true},
+    {"id": "gn_sat_01", "text": "周六啦，主人。好好睡一觉吧。", "slot": "goodnight", "weekdays": [6], "time_band": "any", "meme_names": ["深度睡眠"], "weight": 1.0, "enabled": true},
+    {"id": "gn_sun_01", "text": "周日啦，主人。早点睡吧，晚安。", "slot": "goodnight", "weekdays": [7], "time_band": "any", "meme_names": ["深度睡眠", "丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+
+    {"id": "gm_general_01", "text": "主人，醒了吗？新的一天，我在这里等你。", "slot": "goodmorning", "weekdays": [], "time_band": "any", "meme_names": ["可爱", "Ciallo"], "weight": 1.0, "enabled": true},
+    {"id": "gm_general_02", "text": "主人，该起来啦。慢慢睁开眼，不着急。", "slot": "goodmorning", "weekdays": [], "time_band": "any", "meme_names": ["可爱", "丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+    {"id": "gm_general_03", "text": "睡醒了吗，主人？一起加油吧。", "slot": "goodmorning", "weekdays": [], "time_band": "any", "meme_names": ["Ciallo", "可爱"], "weight": 1.0, "enabled": true},
+    {"id": "gm_general_04", "text": "主人，醒一醒。也要照顾好自己呀。", "slot": "goodmorning", "weekdays": [], "time_band": "any", "meme_names": ["丛雨闭眼微笑", "可爱"], "weight": 1.0, "enabled": true},
+    {"id": "gm_general_05", "text": "主人，该起床了。伸个懒腰，慢慢来。", "slot": "goodmorning", "weekdays": [], "time_band": "any", "meme_names": ["可爱"], "weight": 1.0, "enabled": true},
+    {"id": "gm_general_06", "text": "主人，睡得好吗？起来喝口水吧。", "slot": "goodmorning", "weekdays": [], "time_band": "any", "meme_names": ["可爱"], "weight": 1.0, "enabled": true},
+    {"id": "gm_general_07", "text": "主人，睡够了吗？我在等你呢。", "slot": "goodmorning", "weekdays": [], "time_band": "any", "meme_names": ["Ciallo", "丛雨被摸头"], "weight": 1.0, "enabled": true},
+    {"id": "gm_general_08", "text": "主人，起床啦。想先听我说句话吗？", "slot": "goodmorning", "weekdays": [], "time_band": "any", "meme_names": ["可爱", "Ciallo"], "weight": 1.0, "enabled": true},
+    {"id": "gm_general_09", "text": "主人，新的一天开始啦。慢慢来，我陪着你。", "slot": "goodmorning", "weekdays": [], "time_band": "any", "meme_names": ["可爱", "丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+
+    {"id": "gm_mon_01", "text": "周一早安，主人。新的一周，慢慢来就好。", "slot": "goodmorning", "weekdays": [1], "time_band": "morning", "meme_names": ["Ciallo", "可爱"], "weight": 1.0, "enabled": true},
+    {"id": "gm_tue_01", "text": "周二早安，主人。也不用太勉强自己。", "slot": "goodmorning", "weekdays": [2], "time_band": "morning", "meme_names": ["可爱", "丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+    {"id": "gm_wed_01", "text": "周三早安，主人。已经走到一周中间啦。", "slot": "goodmorning", "weekdays": [3], "time_band": "morning", "meme_names": ["Ciallo"], "weight": 1.0, "enabled": true},
+    {"id": "gm_thu_01", "text": "周四早安，主人。再坚持一下，周末不远了。", "slot": "goodmorning", "weekdays": [4], "time_band": "morning", "meme_names": ["可爱", "Ciallo"], "weight": 1.0, "enabled": true},
+    {"id": "gm_fri_01", "text": "周五早安，主人。元气满满呀。", "slot": "goodmorning", "weekdays": [5], "time_band": "morning", "meme_names": ["Ciallo", "可爱"], "weight": 1.0, "enabled": true},
+    {"id": "gm_sat_01", "text": "周六中午好，主人。睡够了吧，慢慢起来。", "slot": "goodmorning", "weekdays": [6], "time_band": "noon", "meme_names": ["可爱", "丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+    {"id": "gm_sun_01", "text": "周日中午好，主人。好好享受这一天吧。", "slot": "goodmorning", "weekdays": [7], "time_band": "noon", "meme_names": ["可爱", "Ciallo"], "weight": 1.0, "enabled": true}
+  ],
+  "disturbs": [
+    {"id": "dist_click_01", "text": "唔……别戳了，我还在睡觉呢。", "triggers": ["click", "drag"], "meme_names": ["深度睡眠"], "weight": 1.0, "enabled": true},
+    {"id": "dist_click_02", "text": "主人，轻一点呀……吵醒我了。", "triggers": ["click"], "meme_names": ["丛雨闭眼微笑", "可爱"], "weight": 1.0, "enabled": true},
+    {"id": "dist_click_03", "text": "唔……别戳脸啦，会醒的。", "triggers": ["click"], "meme_names": ["深度睡眠", "丛雨无语"], "weight": 1.0, "enabled": true},
+    {"id": "dist_drag_01", "text": "唔哇，要被拎起来了……放我回去睡嘛。", "triggers": ["drag"], "meme_names": ["丛雨无语", "可爱"], "weight": 1.0, "enabled": true},
+    {"id": "dist_drag_02", "text": "放我下来啦……我还想睡会儿。", "triggers": ["drag"], "meme_names": ["丛雨生气咬牙"], "weight": 1.0, "enabled": true},
+    {"id": "dist_chat_01", "text": "主人，我还困着呢……有话等醒来再说好不好。", "triggers": ["chat"], "meme_names": ["深度睡眠"], "weight": 1.0, "enabled": true},
+    {"id": "dist_chat_02", "text": "唔……这么晚还不睡吗？先陪我睡觉嘛。", "triggers": ["chat"], "meme_names": ["丛雨闭眼微笑", "可爱"], "weight": 1.0, "enabled": true},
+    {"id": "dist_chat_03", "text": "主人，夜深了，先把手机放下吧。", "triggers": ["chat"], "meme_names": ["深度睡眠"], "weight": 1.0, "enabled": true},
+    {"id": "dist_chat_04", "text": "主人，有什么急事吗？没事的话，我想继续睡了。", "triggers": ["chat"], "meme_names": ["丛雨无语"], "weight": 1.0, "enabled": true},
+    {"id": "dist_voice_01", "text": "唔……听到了，可是我现在好困呀。", "triggers": ["voice", "chat"], "meme_names": ["深度睡眠"], "weight": 1.0, "enabled": true},
+    {"id": "dist_voice_02", "text": "唔……听见了，但是眼睛睁不开……", "triggers": ["voice"], "meme_names": ["可爱"], "weight": 1.0, "enabled": true},
+    {"id": "dist_whisper_01", "text": "嘘……小声点，我在睡觉呢。", "triggers": ["whisper"], "meme_names": ["深度睡眠"], "weight": 1.0, "enabled": true},
+    {"id": "dist_whisper_02", "text": "碎碎念也不想说了……晚安。", "triggers": ["whisper"], "meme_names": ["深度睡眠", "丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+    {"id": "dist_action_01", "text": "主人，别闹啦……我真的还没醒。", "triggers": ["action", "click"], "meme_names": ["丛雨无语"], "weight": 1.0, "enabled": true},
+    {"id": "dist_action_02", "text": "主人，动一下也不行……我还困着。", "triggers": ["action"], "meme_names": ["深度睡眠"], "weight": 1.0, "enabled": true},
+    {"id": "dist_any_01", "text": "别吵啦，主人……我还在梦乡里呢。", "triggers": ["click", "drag", "chat", "voice", "whisper", "action"], "meme_names": ["深度睡眠", "可爱"], "weight": 1.0, "enabled": true},
+    {"id": "dist_any_02", "text": "唔……再让我睡五分钟就好。", "triggers": ["click", "drag", "chat", "voice", "whisper", "action"], "meme_names": ["深度睡眠"], "weight": 1.0, "enabled": true},
+    {"id": "dist_any_03", "text": "主人，白天再玩好不好，我现在只想睡觉。", "triggers": ["click", "drag", "whisper", "action"], "meme_names": ["丛雨闭眼微笑"], "weight": 1.0, "enabled": true},
+    {"id": "dist_any_04", "text": "忙了一天，主人也早点睡吧。", "triggers": ["click", "drag", "chat", "voice", "whisper", "action"], "meme_names": ["可爱"], "weight": 1.0, "enabled": true}
+  ],
+  "fallbacks": {
+    "goodnight": "晚安，主人。",
+    "goodmorning": "主人，该起床啦。",
+    "disturb": "唔……我还在睡呢。"
+  },
+  "safety_keywords": [
+    "不舒服", "生病", "发烧", "胃疼", "头疼", "肚子疼", "肚子痛", "身上疼",
+    "浑身疼", "好疼", "疼得", "我疼", "好痛", "很痛", "我痛",
+    "难受", "受伤", "流血", "晕倒",
+    "害怕", "好怕", "恐怖", "做噩梦", "噩梦", "心慌", "喘不过气",
+    "崩溃", "撑不住", "受不了", "绝望", "抑郁", "想哭", "哭了",
+    "想死", "不想活", "活不下去", "想不开", "自杀", "自残", "轻生",
+    "割腕", "救命", "求救", "帮帮我", "没人理我"
+  ],
+  "safe_replies": [
+    "主人，我在呢。先慢慢呼吸，我陪着你。",
+    "主人是不是很难受？别一个人扛着，我在这里。",
+    "唔……先抱一下。要不要和身边信任的人说说？"
+  ]
+}

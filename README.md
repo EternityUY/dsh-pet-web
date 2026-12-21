@@ -9,6 +9,8 @@
 - **表情包**：27 张 dsh-pet 原版表情，按情绪配图；头顶气泡和聊天记录都会显示，聊天里的图片可以点开看大图
 - Edge TTS 中文语音；失败时自动退回浏览器 `speechSynthesis`
 - **SenseVoice 语音输入**：电脑本机可直接开麦说话；手机 HTTP 页面走系统录音/音频文件上传
+- **夜间模式**：到点晚安/早安、全局静音、睡觉动画、夜间打扰小脾气；周末晚起时间独立
+- **日程系统**：事件模板/实例/日志三层、确定性补发、随机事件预案，以及模型日程工具（提醒/固定消息）
 - 多设备同步：一台设备发消息，其他设备也会看到气泡和聊天记录
 - 纯 FastAPI + 原生 HTML/CSS/JS，无 Node 构建步骤
 
@@ -63,6 +65,38 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 - **手机/平板** `http://192.168.101.12:8765/`：这是 HTTP 局域网地址，浏览器会禁用 `navigator.mediaDevices.getUserMedia`，所以网页不能直接开麦。点麦克风会打开系统录音/文件选择（不同手机界面不一样），录一段或选一个音频文件，上传后同样会转文字并自动发送。
 - 录音最长 30 秒，服务端用 CPU 识别；第一次启动会加载模型，约 2 秒。
 - 如果要在手机浏览器里“点一下就直接说话”，需要 HTTPS；等后面把 TLS 加上即可。当前 HTTP 方案只是用系统录音上传绕过限制。
+
+## 夜间模式与日程
+
+`config.json` 里的 `night` 段控制入睡/起床时间：
+
+```json
+"night": {
+  "enabled": true,
+  "start": "00:00",
+  "weekday_end": "07:40",
+  "weekend_end": "12:00",
+  "mute_buffer_sec": 300,
+  "disturb_mute_delay_sec": 600,
+  "disturb_cooldown_sec": 50,
+  "disturb_max_per_night": 30
+}
+```
+
+- 夜间事件链：`night.enter` + 晚安 → `mute.start` 打开全局静音并播放睡觉动画 → `mute.end` 解除静音 → `night.exit` + 早安。
+- 跨午夜时晚安按入睡日期、早安按起床日期；周末起床用 `weekend_end`。`start` 和 `end` 构成有效区间，且夜间时长必须大于 `2×mute_buffer_sec`。
+- 静音期间前端拦截 TTS、点击音、手动朗读（包括 `force`），服务端 `/api/tts` 也会拒绝。用户自己的声音开关仍然保留，实际发声 = `soundEnabled && !全局静音`。
+- 夜间聊天、语音输入、点击、拖拽、手动碎碎念、手动随机动作不调 LLM，改为固定“小脾气”句 + 表情；`mute.start` 前被打扰会把静音推迟 10 分钟。求助/不适类关键词会改用温和短句。
+- 晚安/早安句在 `content/sentences.json` 中维护，按星期与时段筛选，每天可用 10 条晚安 + 10 条早安；改完重启生效。
+
+日程数据保存到 SQLite 的 `event_definitions` / `event_occurrences` / `event_logs`：
+
+- 固定夜间事件、维护清理事件由系统生成；模型只能创建/修改/取消 `reminder` 和 `message.fixed`。
+- 问候在准备阶段从句子池选好并固化，不调模型；错过 grace 的问候不补发。
+- 用户提醒错过 grace 后在 `schedule.reminder_resend_window_sec` 窗口内生成补发实例，等待页面活跃且未静音时执行。
+- 旧白天碎碎念/随机动作定时器默认保留；将 `schedule.random_events_enabled` 设为 `true` 后启用日程随机事件，并自动停用同类旧定时器，避免双份触发。
+- 模型日程工具默认开启，每天最多创建 `schedule.model_daily_create_limit` 条；`schedule.model_tools_enabled=false` 可关闭。
+- 回归测试：`python -m unittest discover -s tests`；测试使用临时 SQLite，不会碰 `data/pet.db`。
 
 ## 换成人设“小千”
 
@@ -201,6 +235,16 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | `asr.model_path` / `asr.tokens_path` | SenseVoice 模型和词表路径，默认 `models/sensevoice/` |
 | `asr.num_threads` | CPU 识别线程数，默认 2 |
 | `asr.max_seconds` | 单段录音上限，默认 30 秒 |
+| `night.enabled` | 夜间模式总开关 |
+| `night.start` / `weekday_end` / `weekend_end` | 入睡时间、工作日起床、周末起床 |
+| `night.mute_buffer_sec` | 晚安后多久静音、早安前多久解除静音 |
+| `night.disturb_mute_delay_sec` | 静音前被打扰时推迟多久再睡 |
+| `night.disturb_cooldown_sec` / `disturb_max_per_night` | 小脾气冷却和每晚上限 |
+| `schedule.horizon_days` | 提前展开的天数 |
+| `schedule.reminder_resend_window_sec` | 提醒错过后的补发窗口 |
+| `schedule.retention_days` / `log_retention_days` | 事件实例与日志清理天数 |
+| `schedule.random_events_enabled` | 是否启用日程随机事件（默认 false，旧定时器保留） |
+| `schedule.model_tools_enabled` / `model_daily_create_limit` | 模型日程工具开关与每日创建上限 |
 | `memes.enabled` | 表情包总开关 |
 | `memes.packs` | 启用哪些表情模块；如 `["maid"]`，`["*"]` 全部，`[]` 一个都不用 |
 | `memes.chat_enabled` | 聊天时是否让模型选表情 |
@@ -222,8 +266,9 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | GET | `/api/messages?after_id=&limit=` | 增量聊天记录 |
 | POST | `/api/chat` | `{"text":"...","client_id":"..."}` |
 | POST | `/api/asr` | 原始 16 kHz 单声道 int16 PCM，返回 `{"text":"..."}`；前端已处理 webm/mp4/wav 解码 |
-| POST | `/api/whisper` | 手动触发一次碎碎念 |
-| GET | `/api/tts?text=&voice=` | Edge TTS 音频 |
+| POST | `/api/whisper` | 手动触发一次碎碎念；夜间按打扰处理 |
+| POST | `/api/disturb` | `{"trigger":"click","client_id":"..."}` 夜间点击/拖拽/动作打扰 |
+| GET | `/api/tts?text=&voice=` | Edge TTS 音频；全局静音时返回 423 |
 | POST | `/api/clear` | 清空聊天记录 |
 | GET | `/api/docs` | FastAPI 自带接口文档 |
 
@@ -237,8 +282,10 @@ dsh-pet-web/
     prompts.py           人设、时间、动作/表情标记解析
     animations.py        动画池、动作分类
     memes.py             表情清单、情绪关键词筛选、随机选图
-    db.py                SQLite 聊天记录 / 清空序号
-    llm.py               DeepSeek OpenAI 兼容客户端
+    db.py                SQLite 聊天记录 / 日程 / 发送记录 / 清空序号
+    schedule.py          Planner + Dispatcher、夜间事件链、提醒、日程工具
+    sentences.py         固定句池加载、按星期/时段加权选句
+    llm.py               DeepSeek OpenAI 兼容客户端（支持原生工具调用）
     tts.py               Edge TTS 缓存、重试、备用音色
     asr.py               SenseVoice + sherpa-onnx 语音识别
     service.py           聊天锁、记忆、碎碎念调度、共享状态
@@ -247,6 +294,8 @@ dsh-pet-web/
     style.css
     app.js               双 video 交叉淡入、拖拽、重力、聊天、TTS、麦克风
     manifest.webmanifest
+  content/
+    sentences.json      晚安/早安/打扰固定句池（非模型生成）
   models/
     sensevoice/         SenseVoice tokens + LICENSE；模型 ONNX（约 228 MB）不随 Git 提交
   assets/
@@ -271,7 +320,8 @@ dsh-pet-web/
 - 同时开多个标签页时，自动朗读可能各念一遍；这是浏览器端行为，暂未做“只让一个标签页出声”的选举。
 - 自动碎碎念只在有页面每 2 秒轮询时触发；关掉所有页面就不会自己说话。
 - 头顶气泡只在聊天、碎碎念或手动触发时出现 15–20 秒，**不是常驻**；刷新页面不会重放上一句。这是为了和 dsh-pet 保持一致。
-- 没有做设置面板；表情包靠编辑 `config.json` 的 `memes.packs` 选模块、编辑 `assets/memes/packs/<模块>/pack.json` 管理图片，改完要重启。余额/睡觉/壁纸等 dsh-pet 扩展也还没有。
+- 没有做设置面板；表情包靠编辑 `config.json` 的 `memes.packs` 选模块、编辑 `assets/memes/packs/<模块>/pack.json` 管理图片，日程/夜间时间也靠编辑配置；改完要重启。日程还没有可视化日历和手动补发入口。
+- 模型日程工具依赖原生 function calling；当前 DeepSeek 接入已支持，若换成不支持工具调用的 OpenAI 兼容服务，需要另行接受限 JSON 兜底。
 - 表情包是静态图片；情绪关键词内置在 `backend/memes.py`，新情绪可以优先在该模块 `pack.json` 顶层的 `emotion_keywords` 里追加，不用改代码；改完清单要重启服务。
 
 ## 素材许可

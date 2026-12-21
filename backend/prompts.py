@@ -33,6 +33,17 @@ HISTORY_TIMES_LINE = (
 )
 
 WHISPER_INSTRUCTION = "随便说一句日常碎碎念，一句就好，20 字以内。"
+
+SCHEDULE_TOOL_INSTRUCTION = (
+    "\n\n[日程工具] 你可以用 schedule_get_context / schedule_list_events / "
+    "schedule_create_event / schedule_update_event / schedule_cancel_event "
+    "查询、创建、修改、取消宠物的日程和提醒。"
+    "用户要求“提醒我”“明天叫我”“以后每天/每周……”或修改/取消已有日程时使用；"
+    "只是问时间/星期、或要改夜间作息等核心设置时不要用。"
+    "必须走工具，时间必须绝对且在未来，创建前先查重；"
+    "系统核心事件受保护；不确定时间/目标时先问用户，不要猜。"
+    "写成功后用简短中文告诉用户什么时间做什么，不要描述工具参数。"
+)
 HISTORY_STAMP_GAP_MS = 30 * 60 * 1000
 
 
