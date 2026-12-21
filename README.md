@@ -17,6 +17,56 @@
 - 多设备同步：一台设备发消息，其他设备也会看到气泡和聊天记录
 - 纯 FastAPI + 原生 HTML/CSS/JS，无 Node 构建步骤
 
+## 架构（规划中：统一事件与头顶窗口）
+
+> 下图是按 [plan/unified-event-plan.md](plan/unified-event-plan.md) 实现后的目标架构，**不代表当前仓库已经全部实现**。当前实现见下方的“夜间模式与日程”“壁纸池与头顶抽奖”等章节。
+
+```mermaid
+flowchart TB
+  subgraph CLIENT["浏览器客户端（手机 / 平板 / 电脑，多标签）"]
+    PET["桌宠 / 气泡 / 动画 / 音频"]
+    HOST["HeadWindowHost<br/>单窗口 · TTL · latest_window"]
+    DOM["原生 App<br/>日程本 / 壁纸抽奖"]
+    WEB["iframe App<br/>任意 URL · 无 sandbox"]
+    HOST --> DOM
+    HOST --> WEB
+    HOST --> PET
+  end
+
+  subgraph SERVER["FastAPI 服务端"]
+    API["HTTP API<br/>/api/state · /api/chat · /api/debug/events/request"]
+    SVC["PetService<br/>会话 · 消息 · 即时交互"]
+    ENG["ScheduleEngine（唯一调度）<br/>Planner + Dispatcher + ambient 链"]
+    EXEC["ActionExecutor（唯一动作实现）"]
+    EXT["WallpaperService · LLM · TTS · ASR"]
+  end
+
+  DB[("SQLite<br/>event_definitions<br/>event_occurrences（origin）<br/>event_logs")]
+
+  CLIENT -->|"每 2 秒 /api/state<br/>上报 visible + ready"| API
+  API -->|"即时请求"| SVC
+  API -->|"调试事件 origin=debug"| ENG
+  SVC -->|"聊天 / 点击"| EXEC
+  ENG -->|"到点 occurrence"| EXEC
+  ENG -->|"写事件 / 最多一条 pending ambient"| DB
+  DB -->|"到期事件"| ENG
+  EXEC -->|"执行结果 / 日志"| DB
+  EXEC --> EXT
+  EXT --> EXEC
+  EXEC -->|"latest_bubble / latest_animation / latest_window"| API
+  API -->|"最新值 · 不 ack / 不补发"| CLIENT
+```
+
+### 目标架构要点
+
+- **一个调度器**：`ScheduleEngine` 里的 Planner 负责固定事件，Dispatcher 只负责到点执行；高频 ambient 由同一个引擎里的链式调度生成，最多只有一条 pending。
+- **一个动作层**：`ActionExecutor` 是唯一动作实现。定时、调试、ambient 走 `Dispatcher -> occurrence -> ActionExecutor`；聊天、点击、拖动等即时交互直接进入同一个执行层或前端表现层，不写事件表。
+- **事件表是台账**：`event_definitions -> event_occurrences -> event_logs`，`origin` 标明 `schedule / ambient / debug / model / user`。
+- **head window**：服务端通过 `latest_window` 下发最新头顶窗口命令；浏览器 `HeadWindowHost` 同一时间只显示一个窗口，支持原生 App 和宽松 iframe（任意 URL、不设 sandbox）。
+- **推送不追求可靠队列**：`/api/state` 每 2 秒轮询；窗口、动画、气泡都按 `latest_*` 最新值处理，不做 ack、不补发，错过就错过；多客户端、多 tab 不做强同步。
+- **客户端只上报 `visible` / `ready`**：ambient 只要任意一个可见 ready 客户端就触发，其他客户端自己跳过。
+- **当前实现与目标的差别**：旧前端随机定时器、直接 `/api/wallpapers/draw` 等迁移项仍在计划里，具体见计划文件。
+
 ## 启动
 
 ### 1. 安装依赖
@@ -327,6 +377,10 @@ dsh-pet-web/
     style.css
     app.js               双 video 交叉淡入、拖拽、重力、聊天、TTS、麦克风
     manifest.webmanifest
+  plan/
+    night-mode-plan.md             夜间模式设计
+    schedule-system-plan.md        日程系统设计
+    unified-event-plan.md          统一事件、ambient、头顶窗口目标设计
   content/
     sentences.json      晚安/早安/打扰固定句池（非模型生成）
   models/
