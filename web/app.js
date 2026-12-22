@@ -2429,24 +2429,92 @@ function scheduleHeadWindowTtl(ttlSeconds) {
 function positionHeadWindow() {
   if (!state.headWindowOpen || !els.headWindow) return;
   const app = state.headWindowApp || {};
-  const margin = 10;
-  const width = Math.max(180, Number(app.width) || 320);
-  const height = Math.max(120, Number(app.height) || 240);
-  const pet = els.pet.getBoundingClientRect();
   const host = els.headWindow;
-  const hostWidth = Math.min(width, Math.max(160, window.innerWidth - margin * 2));
-  host.style.width = `${Math.round(hostWidth)}px`;
-  const actualWidth = host.offsetWidth || hostWidth;
-  const actualHeight = host.offsetHeight || height;
-  let left = pet.left + pet.width / 2 - actualWidth / 2;
-  let top = pet.top - actualHeight - 12;
-  if (top < margin) {
-    top = pet.bottom + 12;
+  const body = els.headWindowBody;
+  const margin = 10;
+  const gap = 10;
+  const minBodyHeight = 96;
+  const minBodyWidth = 160;
+
+  const requestedWidth = Math.max(minBodyWidth, Number(app.width) || 320);
+  const requestedHeight = Math.max(minBodyHeight, Number(app.height) || 240);
+  // 用视口短边作基准限制头顶窗口，手机/平板上不会因为原始尺寸过大而被迫掉到脚下。
+  const shortSide = Math.min(window.innerWidth, window.innerHeight);
+  const maxHostSide = Math.max(180, shortSide * 0.8);
+  const maxHostWidth = Math.max(120, Math.min(window.innerWidth - margin * 2, maxHostSide));
+  const maxHostHeight = Math.max(120, Math.min(window.innerHeight - margin * 2, maxHostSide));
+  const bar = host.querySelector(".head-window-bar");
+  const chrome = Math.max(0, (bar ? bar.offsetHeight : 38) + 2);
+  const maxBodyHeight = Math.max(minBodyHeight, maxHostHeight - chrome);
+
+  let scale = Math.min(1, maxHostWidth / requestedWidth, maxBodyHeight / requestedHeight);
+  let width = Math.min(maxHostWidth, Math.max(minBodyWidth, requestedWidth * scale));
+  let height = Math.min(maxBodyHeight, Math.max(minBodyHeight, requestedHeight * scale));
+
+  const pet = els.pet.getBoundingClientRect();
+  const aboveBody = pet.top - margin - gap - chrome;
+  const belowBody = window.innerHeight - pet.bottom - margin - gap - chrome;
+  const leftSpace = pet.left - margin - gap;
+  const rightSpace = window.innerWidth - pet.right - margin - gap;
+  const sideSpace = Math.max(leftSpace, rightSpace);
+
+  // 优先头顶；头顶放不下时优先侧边，最后才退到脚下。
+  let placement = "above";
+  if (aboveBody < minBodyHeight) {
+    const sideScale = Math.min(scale, Math.max(0, sideSpace) / requestedWidth);
+    const sideFits = sideSpace >= minBodyWidth && requestedHeight * sideScale >= minBodyHeight;
+    if (sideFits) {
+      placement = "side";
+    } else if (belowBody >= minBodyHeight) {
+      placement = "below";
+    } else {
+      placement = aboveBody >= belowBody ? "above" : "below";
+    }
+  }
+
+  if (placement === "side") {
+    const fitScale = Math.min(scale, Math.max(0, sideSpace) / requestedWidth);
+    width = Math.max(minBodyWidth, requestedWidth * fitScale);
+    height = Math.max(minBodyHeight, requestedHeight * fitScale);
+  } else {
+    const available = Math.max(0, placement === "above" ? aboveBody : belowBody);
+    if (available < height) {
+      const fitScale = Math.min(1, available / requestedHeight);
+      width = Math.max(minBodyWidth, requestedWidth * fitScale);
+      height = Math.max(minBodyHeight, requestedHeight * fitScale);
+    }
+  }
+  width = Math.min(width, maxHostWidth);
+  height = Math.min(height, maxBodyHeight);
+
+  host.style.width = `${Math.round(width)}px`;
+  if (app.kind === "dom") {
+    body.style.height = "";
+    body.style.maxHeight = `${Math.round(height)}px`;
+  } else {
+    body.style.height = `${Math.round(height)}px`;
+    body.style.maxHeight = "";
+  }
+
+  const actualWidth = host.offsetWidth || width;
+  const actualHeight = host.offsetHeight || chrome + height;
+  let left;
+  let top;
+  if (placement === "above") {
+    left = pet.left + pet.width / 2 - actualWidth / 2;
+    top = pet.top - actualHeight - gap;
+  } else if (placement === "below") {
+    left = pet.left + pet.width / 2 - actualWidth / 2;
+    top = pet.bottom + gap;
+  } else {
+    left = rightSpace >= leftSpace ? pet.right + gap : pet.left - gap - actualWidth;
+    top = pet.top - 8;
   }
   left = clamp(left, margin, Math.max(margin, window.innerWidth - actualWidth - margin));
   top = clamp(top, margin, Math.max(margin, window.innerHeight - actualHeight - margin));
   host.style.left = `${Math.round(left)}px`;
   host.style.top = `${Math.round(top)}px`;
+  host.dataset.placement = placement;
 }
 
 function headWindowClosedExternal() {
@@ -2478,7 +2546,7 @@ function mountIframeWindow(app) {
 function mountMusicVisualizerWindow(app, source) {
   const visualizerUrl = new URL("/static/music-visualizer/index.html", window.location.origin);
   visualizerUrl.searchParams.set("src", source);
-  visualizerUrl.searchParams.set("v", "0.5.1.5");
+  visualizerUrl.searchParams.set("v", "0.5.1.6");
   const title = String(app.title || "音乐");
   visualizerUrl.searchParams.set("title", title);
   const frame = document.createElement("iframe");
@@ -2579,11 +2647,7 @@ async function openHeadWindow({ app_id, title, payload = {}, ttl_sec } = {}) {
   els.headWindowBody.replaceChildren();
   els.headWindowBody.className = `head-window-body is-${app.kind}`;
   els.headWindowBody.style.height = "";
-  if (app.kind !== "dom") {
-    const height = Math.max(120, Number(app.height) || 220);
-    const maxBodyHeight = Math.max(100, window.innerHeight - 64);
-    els.headWindowBody.style.height = `${Math.min(height, maxBodyHeight)}px`;
-  }
+  els.headWindowBody.style.maxHeight = "";
   if (app.kind === "dom") {
     const element = typeof app.element === "function" ? app.element() : app.element;
     if (!element) {
@@ -2660,6 +2724,8 @@ function closeHeadWindow({ restoreIdle = true, reason = "" } = {}) {
   els.headWindowBody.replaceChildren();
   els.headWindowBody.className = "head-window-body";
   els.headWindowBody.style.height = "";
+  els.headWindowBody.style.maxHeight = "";
+  delete els.headWindow.dataset.placement;
   els.headWindowTitle.textContent = "";
   headWindowClosedExternal();
   if (

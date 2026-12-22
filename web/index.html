@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" href="/assets/logo.png">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/style.css?v=0.5.1.5">
+  <link rel="stylesheet" href="/static/style.css?v=0.5.1.6">
 </head>
 <body>
   <div id="app">
@@ -186,75 +186,96 @@
           <button class="debug-close" id="debugClose" type="button" aria-label="关闭">×</button>
         </header>
         <div class="debug-actions">
-          <button class="debug-action" id="debugBrowseSchedule" type="button">
-            <span class="debug-action-icon" aria-hidden="true">📒</span>
-            <span class="debug-action-text">
-              <strong>自己翻看日程本</strong>
-              <small>5 秒后触发 · 先今天，再明天</small>
-            </span>
-            <span class="debug-action-arrow" aria-hidden="true">→</span>
-          </button>
-          <button class="debug-action" id="debugRandomAction" type="button">
-            <span class="debug-action-icon" aria-hidden="true">🎵</span>
-            <span class="debug-action-text">
-              <strong>自己做个随机动作</strong>
-              <small>5 秒后触发 · 跳过随机等待间隔</small>
-            </span>
-            <span class="debug-action-arrow" aria-hidden="true">→</span>
-          </button>
-          <button class="debug-action" id="debugMusic" type="button">
-            <span class="debug-action-icon" aria-hidden="true">🎵</span>
-            <span class="debug-action-text">
-              <strong>随机播放音乐</strong>
-              <small>5 秒后触发 · 从已启用的音乐 App 中抽一个</small>
-            </span>
-            <span class="debug-action-arrow" aria-hidden="true">→</span>
-          </button>
-          <button class="debug-action" id="debugVideo" type="button">
-            <span class="debug-action-icon" aria-hidden="true">🎬</span>
-            <span class="debug-action-text">
-              <strong>随机播放视频</strong>
-              <small>5 秒后触发 · 从已启用的视频 App 中抽一个</small>
-            </span>
-            <span class="debug-action-arrow" aria-hidden="true">→</span>
-          </button>
-          <div class="debug-wallpaper-row">
-            <button class="debug-action" id="debugWallpaper" type="button">
-              <span class="debug-action-icon" aria-hidden="true">🖼️</span>
-              <span class="debug-action-text">
-                <strong>自己换背景</strong>
-                <small>5 秒后触发 · 头顶抽奖，选中哪张换哪张</small>
-              </span>
-              <span class="debug-action-arrow" aria-hidden="true">→</span>
-            </button>
-            <label class="debug-check">
-              <input id="debugRefreshWallpaper" type="checkbox">
-              <span>触发更新壁纸</span>
-            </label>
-          </div>
-          <div class="debug-wallpaper-row">
-            <button class="debug-action" id="debugOpenWindow" type="button">
-              <span class="debug-action-icon" aria-hidden="true">🪟</span>
-              <span class="debug-action-text">
-                <strong>打开头顶窗口</strong>
-                <small>5 秒后触发 · 可指定或随机一个窗口</small>
-              </span>
-              <span class="debug-action-arrow" aria-hidden="true">→</span>
-            </button>
-            <label class="debug-check">
-              <select id="debugWindowApp" aria-label="选择头顶窗口 App"></select>
-            </label>
-          </div>
-          <button class="debug-action" id="debugRefreshStatic" type="button">
-            <span class="debug-action-icon" aria-hidden="true">🖼️</span>
-            <span class="debug-action-text">
-              <strong>只刷新静态壁纸</strong>
-              <small>5 秒后触发 · 不抽奖，不改当前背景</small>
-            </span>
-            <span class="debug-action-arrow" aria-hidden="true">→</span>
-          </button>
+          <section class="debug-group" aria-labelledby="debugGroupDaily">
+            <h3 class="debug-group-title" id="debugGroupDaily">日程与动作</h3>
+            <div class="debug-list">
+              <button class="debug-action" id="debugBrowseSchedule" type="button">
+                <span class="debug-action-icon" aria-hidden="true">📒</span>
+                <span class="debug-action-text">
+                  <strong>自己翻看日程本</strong>
+                  <small>先今天，再明天</small>
+                </span>
+                <span class="debug-action-arrow" aria-hidden="true">→</span>
+              </button>
+              <button class="debug-action" id="debugRandomAction" type="button">
+                <span class="debug-action-icon" aria-hidden="true">🎵</span>
+                <span class="debug-action-text">
+                  <strong>自己做个随机动作</strong>
+                  <small>跳过随机等待间隔</small>
+                </span>
+                <span class="debug-action-arrow" aria-hidden="true">→</span>
+              </button>
+            </div>
+          </section>
+          <section class="debug-group" aria-labelledby="debugGroupMedia">
+            <h3 class="debug-group-title" id="debugGroupMedia">音乐与视频</h3>
+            <div class="debug-list">
+              <button class="debug-action" id="debugMusic" type="button">
+                <span class="debug-action-icon" aria-hidden="true">🎵</span>
+                <span class="debug-action-text">
+                  <strong>随机播放音乐</strong>
+                  <small>从已启用的音乐 App 中抽一个</small>
+                </span>
+                <span class="debug-action-arrow" aria-hidden="true">→</span>
+              </button>
+              <button class="debug-action" id="debugVideo" type="button">
+                <span class="debug-action-icon" aria-hidden="true">🎬</span>
+                <span class="debug-action-text">
+                  <strong>随机播放视频</strong>
+                  <small>从已启用的视频 App 中抽一个</small>
+                </span>
+                <span class="debug-action-arrow" aria-hidden="true">→</span>
+              </button>
+            </div>
+          </section>
+          <section class="debug-group" aria-labelledby="debugGroupWallpaper">
+            <h3 class="debug-group-title" id="debugGroupWallpaper">壁纸</h3>
+            <div class="debug-list">
+              <div class="debug-row">
+                <button class="debug-action" id="debugWallpaper" type="button">
+                  <span class="debug-action-icon" aria-hidden="true">🖼️</span>
+                  <span class="debug-action-text">
+                    <strong>自己换背景</strong>
+                    <small>头顶抽奖，选中哪张换哪张</small>
+                  </span>
+                  <span class="debug-action-arrow" aria-hidden="true">→</span>
+                </button>
+                <label class="debug-subcontrol debug-check">
+                  <input id="debugRefreshWallpaper" type="checkbox">
+                  <span>触发更新壁纸</span>
+                </label>
+              </div>
+              <button class="debug-action" id="debugRefreshStatic" type="button">
+                <span class="debug-action-icon" aria-hidden="true">🖼️</span>
+                <span class="debug-action-text">
+                  <strong>只刷新静态壁纸</strong>
+                  <small>不抽奖，不改当前背景</small>
+                </span>
+                <span class="debug-action-arrow" aria-hidden="true">→</span>
+              </button>
+            </div>
+          </section>
+          <section class="debug-group" aria-labelledby="debugGroupWindow">
+            <h3 class="debug-group-title" id="debugGroupWindow">头顶窗口</h3>
+            <div class="debug-list">
+              <div class="debug-row">
+                <button class="debug-action" id="debugOpenWindow" type="button">
+                  <span class="debug-action-icon" aria-hidden="true">🪟</span>
+                  <span class="debug-action-text">
+                    <strong>打开头顶窗口</strong>
+                    <small>可指定或随机一个窗口</small>
+                  </span>
+                  <span class="debug-action-arrow" aria-hidden="true">→</span>
+                </button>
+                <label class="debug-subcontrol debug-subcontrol-select">
+                  <span class="debug-subcontrol-label">窗口</span>
+                  <select id="debugWindowApp" aria-label="选择头顶窗口 App"></select>
+                </label>
+              </div>
+            </div>
+          </section>
         </div>
-        <p class="debug-note">点击后会自动关闭面板，5 秒后执行；连续点击以最后一次为准。勾选“触发更新壁纸”时，会先同步刷新静态壁纸再抽；不勾选则只抽现有背景，过期壁纸留给异步事件更新。头顶窗口可指定 App 或随机抽一个已启用的自定义 App；“只刷新静态壁纸”不会改当前背景。</p>
+        <p class="debug-note">点击后自动关闭面板，5 秒后执行；连续点击以最后一次为准。勾选“触发更新壁纸”会先同步刷新静态壁纸再抽，不勾选则只抽现有背景；“只刷新静态壁纸”不会改当前背景。头顶窗口留空则随机。</p>
       </section>
     </div>
 
@@ -266,6 +287,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/app.js?v=0.5.1.5"></script>
+  <script type="module" src="/static/app.js?v=0.5.1.6"></script>
 </body>
 </html>

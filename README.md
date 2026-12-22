@@ -378,7 +378,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 
 - `kind` 可以是 `iframe` / `media` / `dom`；`music`、`audio`、`video`、`web`、`link`、`url`、`page`、`html`、`game` 会按语义归一到这三类。
 - `source`：`https://...`、`//cdn...`、`/...` 直接使用；`assets/...`、`content/...`、`web/...` 或项目内 Windows 绝对路径会映射到 `/api/headwindow/local/...`。
-- 自定义 `iframe` 不设 sandbox、不限制 URL；媒体默认尝试自动播放，被浏览器拦截时显示降级链接；`width/height` 会按视口收缩，宿主跟随桌宠头部。
+- 自定义 `iframe` 不设 sandbox、不限制 URL；媒体默认尝试自动播放，被浏览器拦截时显示降级链接；`width/height` 会按视口短边的约 80% 缩放，优先放在桌宠头顶，头顶放不下时优先侧边，最后才退到下方，横竖屏切换会自动重算。
 - 本机资源只开放 `assets/`、`content/`、`web/` 三个目录给 `/api/headwindow/local/`，不会暴露 `.env`、数据库等文件。
 - 仓库内置一个启用的复古游戏 `retro-pong`（`web/games/retro-pong/index.html`）：双 AI 自动对打，点底部按钮可切手动；`config.json` 里 `web.example`、`media.local.example`、`video.local.example` 是默认关闭的示例。
 - 默认还启用了两个可直接试的示例：`demo-music`（`content/media/retro-theme.wav`，8 秒芯片音乐）和 `demo-video`（`content/media/retro-pong-demo.webm`，6 秒乒乓录像）。
@@ -386,6 +386,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 - 也可以在 `headwindow.apps` 显式配置某个文件（自定义标题、尺寸、权重、开关）；显式配置优先于自动发现，同一个文件不会重复出现。
 - 支持自动发现的扩展名：音乐 `.mp3/.m4a/.aac/.ogg/.oga/.opus/.wav/.flac`，视频 `.mp4/.webm/.ogv/.mov/.m4v`。子目录也会扫描。
 - 调试面板的“打开头顶窗口”下拉框有“🎲 随机已启用窗口”，会按 `weight` 从已启用的自定义 App 里随机选一个游戏/视频/音乐；也可以直接指定某个 App。另有独立的“随机播放音乐”“随机播放视频”按钮，只从对应 `kind` 的已启用 App 里抽。
+- 调试面板使用正文无衬线字体，并按“日程与动作 / 音乐与视频 / 壁纸 / 头顶窗口”分组；底部快捷按钮也改为正文字体，人物自己的日程本/抽奖弹窗保持原来的装饰字体不变。
 - 音乐 App 现在默认用频谱窗口渲染（`visualizer: true`），隐藏 `<audio>` 和播放控件，只显示镜像 LED 频谱；需要普通播放器时把该 App 的 `visualizer` 设为 `false`。视频仍走普通播放器。
 - 频谱用本地打包的 `audioMotion-analyzer 4.5.4`，位于 `web/vendor/audioMotion-analyzer/`；频谱页面 `web/music-visualizer/` 和这个库是 **AGPL-3.0-or-later**，许可全文在该目录的 `LICENSE`，本项目其余自有代码继续使用 MIT。
 - 频谱没有播放进度条；浏览器自动播放被拦截时会在频谱中央显示一个极小的“点击播放”按钮。远程音频需要目标站点允许 CORS，否则会自动降级为普通播放器。

@@ -1053,14 +1053,22 @@ input:focus-visible {
 }
 
 .chip {
+  display: inline-flex;
   min-height: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: rgba(15, 51, 82, 0.58);
   color: var(--ink);
-  font-family: var(--font-display);
-  font-size: 12px;
+  font-family: var(--font-body);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
   cursor: pointer;
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -2006,13 +2014,14 @@ input:focus-visible {
 .debug-dialog {
   position: relative;
   z-index: 1;
-  width: min(92vw, 540px);
+  width: min(92vw, 580px);
   max-height: min(86vh, 720px);
   max-height: min(86dvh, 720px);
   overflow-y: auto;
-  padding: 22px 22px 18px;
+  padding: 20px 20px 16px;
   color: #edf8ff;
-  font-family: var(--font-display);
+  font-family: var(--font-body);
+  line-height: 1.5;
   background:
     radial-gradient(circle at 0 0, rgba(32, 177, 255, 0.18), transparent 46%),
     linear-gradient(165deg, #0b2b45 0%, #071c30 58%, #041421 100%);
@@ -2051,16 +2060,17 @@ input:focus-visible {
 }
 
 .debug-head h2 {
-  margin: 6px 0 4px;
+  margin: 5px 0 3px;
   color: #f6fcff;
-  font-size: 27px;
-  line-height: 1.15;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.2;
 }
 
 .debug-head p {
   margin: 0;
-  color: rgba(205, 230, 246, 0.72);
-  font-size: 12.5px;
+  color: rgba(208, 233, 248, 0.78);
+  font-size: 13px;
   line-height: 1.55;
 }
 
@@ -2093,43 +2103,67 @@ input:focus-visible {
 .debug-actions {
   position: relative;
   display: grid;
-  gap: 10px;
-  margin-top: 18px;
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.debug-group {
+  display: grid;
+  gap: 6px;
+}
+
+.debug-group-title {
+  margin: 0 2px;
+  color: #8fe4ff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.debug-list {
+  display: grid;
+  gap: 6px;
+}
+
+.debug-row {
+  display: grid;
+  gap: 4px;
 }
 
 .debug-action {
   display: flex;
   align-items: center;
   width: 100%;
-  gap: 13px;
-  padding: 13px 14px;
+  gap: 11px;
+  padding: 10px 12px;
   color: inherit;
   text-align: left;
   cursor: pointer;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(129, 217, 255, 0.15);
-  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(129, 217, 255, 0.14);
+  border-radius: 13px;
   transition:
     background 0.15s ease,
     border-color 0.15s ease,
     transform 0.15s ease;
 }
 
-.debug-wallpaper-row {
-  display: grid;
-  gap: 5px;
-}
-
-.debug-check {
+.debug-subcontrol {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-left: 71px;
-  color: rgba(190, 227, 247, 0.78);
-  font-family: var(--font-display);
-  font-size: 11.5px;
+  padding: 0 4px 2px 59px;
+  color: rgba(198, 229, 245, 0.78);
+  font-family: var(--font-body);
+  font-size: 12px;
+  line-height: 1.45;
   cursor: pointer;
   user-select: none;
+}
+
+.debug-subcontrol-label {
+  flex: none;
+  color: rgba(184, 220, 241, 0.68);
 }
 
 .debug-check input {
@@ -2140,7 +2174,8 @@ input:focus-visible {
   cursor: pointer;
 }
 
-.debug-check:hover {
+.debug-check:hover,
+.debug-subcontrol-select:hover {
   color: #effbff;
 }
 
@@ -2157,13 +2192,13 @@ input:focus-visible {
 .debug-action-icon {
   flex: none;
   display: grid;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   place-items: center;
-  font-size: 22px;
+  font-size: 18px;
   background: rgba(64, 194, 255, 0.14);
   border: 1px solid rgba(130, 220, 255, 0.13);
-  border-radius: 13px;
+  border-radius: 10px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
@@ -2171,24 +2206,27 @@ input:focus-visible {
   display: grid;
   flex: 1;
   min-width: 0;
-  gap: 3px;
+  gap: 2px;
 }
 
 .debug-action-text strong {
   color: #f6fcff;
-  font-size: 15.5px;
+  font-size: 14.5px;
   font-weight: 600;
+  line-height: 1.4;
 }
 
 .debug-action-text small {
-  color: rgba(184, 220, 241, 0.68);
-  font-size: 11.5px;
+  color: rgba(197, 228, 244, 0.74);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .debug-action-arrow {
   flex: none;
   color: #70d9ff;
-  font-size: 20px;
+  font-size: 17px;
+  opacity: 0.72;
   transition: transform 0.15s ease;
 }
 
@@ -2198,10 +2236,10 @@ input:focus-visible {
 
 .debug-note {
   position: relative;
-  margin: 14px 2px 0;
-  color: rgba(170, 205, 227, 0.55);
-  font-size: 11px;
-  line-height: 1.55;
+  margin: 16px 2px 0;
+  color: rgba(182, 214, 233, 0.62);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 @keyframes debugPop {
@@ -2262,7 +2300,7 @@ input:focus-visible {
   .chip {
     min-height: 34px;
     padding: 7px 10px;
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .chat-form {
@@ -2283,8 +2321,8 @@ input:focus-visible {
   }
 
   .debug-dialog {
-    width: min(94vw, 540px);
-    padding: 18px 18px 15px;
+    width: min(94vw, 580px);
+    padding: 18px 16px 14px;
   }
 
   .debug-head h2 {
@@ -2292,23 +2330,23 @@ input:focus-visible {
   }
 
   .debug-head p {
-    font-size: 11.5px;
+    font-size: 12.5px;
   }
 
   .debug-action {
     gap: 10px;
-    padding: 11px 12px;
+    padding: 9px 10px;
   }
 
   .debug-action-icon {
-    width: 40px;
-    height: 40px;
-    font-size: 20px;
+    width: 34px;
+    height: 34px;
+    font-size: 17px;
   }
 
-  .debug-check {
-    padding-left: 62px;
-    font-size: 11px;
+  .debug-subcontrol {
+    padding-left: 54px;
+    font-size: 11.5px;
   }
 }
 
@@ -2526,13 +2564,16 @@ audio.head-window-media {
   display: none;
 }
 
-/* debug panel: compact app selector */
-.debug-check select {
-  max-width: 150px;
-  padding: 6px 8px;
+/* debug panel: app selector */
+.debug-subcontrol select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 240px;
+  min-height: 30px;
+  padding: 5px 8px;
   color: #eaf8ff;
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   background: rgba(8, 31, 53, 0.82);
   border: 1px solid rgba(133, 220, 255, 0.28);
   border-radius: 8px;
