@@ -182,6 +182,7 @@ class HeadWindowAppConfig(BaseModel):
     autoplay: bool = True
     muted: bool = False
     allow: str | None = None
+    visualizer: bool = True
 
     @model_validator(mode="before")
     @classmethod
@@ -236,6 +237,7 @@ class HeadWindowAppConfig(BaseModel):
             "autoplay": self.autoplay,
             "muted": self.muted,
             "allow": self.allow,
+            "visualizer": self.visualizer,
         }
 
 

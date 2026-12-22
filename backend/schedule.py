@@ -438,6 +438,7 @@ class ScheduleEngine:
                     height=120 if media_type == "audio" else 250,
                     weight=1.0,
                     enabled=True,
+                    visualizer=media_type == "audio",
                 )
             except Exception as exc:  # invalid filename / model edge case
                 log.warning("跳过自动发现的媒体文件 %s: %s", path, exc)

@@ -303,6 +303,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | `headwindow.enabled` / `ttl_sec` | 头顶窗口总开关与默认 TTL |
 | `headwindow.auto_media` | 是否自动发现 `content/media/` 下的音乐/视频，默认 `true` |
 | `headwindow.apps` | 自定义头顶 App 列表，见下方说明 |
+| `headwindow.apps[].visualizer` | 音乐 App 是否使用频谱窗口，默认 `true`；`false` 保留普通 `<audio controls>` |
 | `debug.enabled` / `allow_remote` / `token` | 调试入口开关、是否允许远程、远程令牌（请求头 `x-debug-token`） |
 | `debug.max_pending` / `max_requests_per_minute` | 调试事件 pending 上限与频率限制 |
 | `pet.click_sound_enabled/volume` | 点击音效 |
@@ -348,6 +349,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
   "headwindow": {
     "enabled": true,
     "ttl_sec": 60,
+    "auto_media": true,
     "apps": [
       {
         "id": "local-music",
@@ -356,7 +358,8 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
         "source": "content/media/demo.mp3",
         "media_type": "audio",
         "weight": 1,
-        "enabled": true
+        "enabled": true,
+        "visualizer": true
       },
       {
         "id": "demo-game",
@@ -383,8 +386,11 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 - 也可以在 `headwindow.apps` 显式配置某个文件（自定义标题、尺寸、权重、开关）；显式配置优先于自动发现，同一个文件不会重复出现。
 - 支持自动发现的扩展名：音乐 `.mp3/.m4a/.aac/.ogg/.oga/.opus/.wav/.flac`，视频 `.mp4/.webm/.ogv/.mov/.m4v`。子目录也会扫描。
 - 调试面板的“打开头顶窗口”下拉框有“🎲 随机已启用窗口”，会按 `weight` 从已启用的自定义 App 里随机选一个游戏/视频/音乐；也可以直接指定某个 App。另有独立的“随机播放音乐”“随机播放视频”按钮，只从对应 `kind` 的已启用 App 里抽。
+- 音乐 App 现在默认用频谱窗口渲染（`visualizer: true`），隐藏 `<audio>` 和播放控件，只显示镜像 LED 频谱；需要普通播放器时把该 App 的 `visualizer` 设为 `false`。视频仍走普通播放器。
+- 频谱用本地打包的 `audioMotion-analyzer 4.5.4`，位于 `web/vendor/audioMotion-analyzer/`；频谱页面 `web/music-visualizer/` 和这个库是 **AGPL-3.0-or-later**，许可全文在该目录的 `LICENSE`，本项目其余自有代码继续使用 MIT。
+- 频谱没有播放进度条；浏览器自动播放被拦截时会在频谱中央显示一个极小的“点击播放”按钮。远程音频需要目标站点允许 CORS，否则会自动降级为普通播放器。
 - 想让游戏/视频/音乐经常出现，提高 `pet.headwindow_chance`（默认 `0.10`）；想临时只手动触发，就把 App 的 `weight` 设为 `0`，调试仍能指定打开，但 ambient 不会随机到它。
-- 浏览器会拦截“带声音的自动播放”：视频会先尝试有声播放，失败后自动降级为静音播放；纯音乐通常需要用户点一下媒体控件才能开始，这是浏览器策略而不是事件系统限制。
+- 浏览器会拦截“带声音的自动播放”：视频会先尝试有声播放，失败后自动降级为静音播放；音乐如果被拦截，会显示频谱上的“点击播放”按钮。
 
 ## 接口
 

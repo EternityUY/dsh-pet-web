@@ -2475,6 +2475,31 @@ function mountIframeWindow(app) {
   return true;
 }
 
+function mountMusicVisualizerWindow(app, source) {
+  const visualizerUrl = new URL("/static/music-visualizer/index.html", window.location.origin);
+  visualizerUrl.searchParams.set("src", source);
+  visualizerUrl.searchParams.set("v", "0.5.1.5");
+  const title = String(app.title || "音乐");
+  visualizerUrl.searchParams.set("title", title);
+  const frame = document.createElement("iframe");
+  frame.className = "head-window-frame head-window-visualizer-frame";
+  frame.src = visualizerUrl.toString();
+  frame.title = `${title} · 频谱`;
+  frame.allow = headWindowIframeAllow(app);
+  frame.loading = "eager";
+  frame.referrerPolicy = "no-referrer-when-downgrade";
+  frame.addEventListener("load", () => {
+    if (state.headWindowOpen) positionHeadWindow();
+  });
+  els.headWindowBody.className = "head-window-body is-iframe is-visualizer";
+  els.headWindowBody.appendChild(frame);
+  if (els.headWindowExternal) {
+    els.headWindowExternal.href = source;
+    els.headWindowExternal.hidden = false;
+  }
+  return true;
+}
+
 function mountMediaWindow(app) {
   const source = resolveHeadWindowSource(app.source || app.url || app.src);
   if (!source) return false;
@@ -2482,6 +2507,9 @@ function mountMediaWindow(app) {
     app.media_type === "video" || /\.(mp4|webm|ogv|mov|m4v)(\?|#|$)/i.test(source)
       ? "video"
       : "audio";
+  if (mediaType === "audio" && app.visualizer !== false) {
+    return mountMusicVisualizerWindow(app, source);
+  }
   const media = document.createElement(mediaType);
   media.className = "head-window-media";
   media.src = source;

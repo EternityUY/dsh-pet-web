@@ -2464,6 +2464,14 @@ input:focus-visible {
   background: #fff;
 }
 
+.head-window-body.is-visualizer {
+  background: #07111f;
+}
+
+.head-window-visualizer-frame {
+  background: #07111f;
+}
+
 .head-window-media {
   display: block;
   width: 100%;

@@ -25,7 +25,8 @@
   "width": 300,
   "height": 120,
   "weight": 1,
-  "enabled": true
+  "enabled": true,
+  "visualizer": true
 }
 ```
 
@@ -43,7 +44,8 @@
 ```
 
 - 自动发现的 App id 形如 `local-media:歌.mp3`，子目录也会扫描。
+- 音乐 App 默认会显示频谱窗口（`visualizer: true`），不显示播放条；想保留普通 `<audio controls>`，在显式配置里加 `"visualizer": false`。
 - 文件名和路径会经过 `/api/headwindow/local/...`，只开放 `assets/`、`content/`、`web/`。
-- 也可以把 `source` 换成 `https://...` 远程链接，播放器逻辑相同。
+- 也可以把 `source` 换成 `https://...` 远程链接；频谱需要对方允许 CORS，否则会自动降级成普通播放器。
 - 多个音乐/视频就配置多个 App，`weight` 控制随机权重；想让某个只出现在调试面板，可把 `weight` 设为 `0`。
-- 带声音的自动播放可能被浏览器拦截：音乐通常需要点一下播放控件；视频会尝试降级到静音自动播放。
+- 带声音的自动播放可能被浏览器拦截：音乐被拦截时频谱中央会显示“点击播放”小按钮；视频会尝试降级到静音自动播放。

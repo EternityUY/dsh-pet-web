@@ -555,11 +555,16 @@ class UnifiedEventTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("local-media:clip.mp4", apps)
         self.assertEqual(apps["local-media:song.mp3"].kind, "media")
         self.assertEqual(apps["local-media:song.mp3"].media_type, "audio")
+        self.assertTrue(apps["local-media:song.mp3"].visualizer)
         self.assertEqual(apps["local-media:clip.mp4"].kind, "media")
         self.assertEqual(apps["local-media:clip.mp4"].media_type, "video")
+        self.assertFalse(apps["local-media:clip.mp4"].visualizer)
         self.assertEqual(
             apps["local-media:song.mp3"].source,
             "content/media/song.mp3",
+        )
+        self.assertTrue(
+            apps["local-media:song.mp3"].public(self.config.root)["visualizer"]
         )
 
     async def test_explicit_media_config_wins_over_auto_discovery(self) -> None:

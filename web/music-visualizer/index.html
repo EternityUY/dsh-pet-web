@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/png" href="/assets/logo.png" />
+    <title>音乐频谱</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: #07111f;
+      }
+
+      body {
+        font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      }
+
+      #stage {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background:
+          radial-gradient(120% 160% at 50% 118%, rgba(255, 95, 210, 0.2), transparent 55%),
+          radial-gradient(110% 150% at 50% -20%, rgba(126, 249, 255, 0.14), transparent 60%),
+          linear-gradient(180deg, #07111f 0%, #0a1830 100%);
+      }
+
+      #stage::after {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        pointer-events: none;
+        content: "";
+        background: linear-gradient(
+          180deg,
+          rgba(255, 255, 255, 0.04),
+          transparent 34%,
+          rgba(0, 0, 0, 0.16)
+        );
+      }
+
+      #stage.is-waiting {
+        cursor: pointer;
+      }
+
+      #spectrum {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        overflow: hidden;
+      }
+
+      #spectrum canvas {
+        display: block;
+        width: 100% !important;
+        height: 100% !important;
+      }
+
+      #playGate {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        z-index: 4;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 8px 14px;
+        color: #d8fbff;
+        font: inherit;
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        cursor: pointer;
+        border: 1px solid rgba(126, 249, 255, 0.32);
+        border-radius: 999px;
+        background: rgba(6, 18, 35, 0.68);
+        box-shadow:
+          0 10px 30px rgba(0, 0, 0, 0.28),
+          0 0 24px rgba(91, 140, 255, 0.18);
+        backdrop-filter: blur(8px);
+        transform: translate(-50%, -50%);
+      }
+
+      #playGate:hover {
+        border-color: rgba(126, 249, 255, 0.55);
+        background: rgba(15, 35, 62, 0.85);
+      }
+
+      #playGate[hidden] {
+        display: none;
+      }
+
+      #message {
+        position: absolute;
+        right: 10px;
+        bottom: 8px;
+        left: 10px;
+        z-index: 4;
+        padding: 6px 9px;
+        color: #b7d9ea;
+        font-size: 11px;
+        line-height: 1.4;
+        text-align: center;
+        pointer-events: none;
+        border-radius: 8px;
+        background: rgba(4, 10, 20, 0.72);
+      }
+
+      #message[hidden] {
+        display: none;
+      }
+
+      #fallback {
+        position: absolute;
+        inset: 0;
+        z-index: 5;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 12px;
+        background: rgba(4, 10, 20, 0.94);
+      }
+
+      #fallback[hidden] {
+        display: none;
+      }
+
+      #fallback p {
+        max-width: 300px;
+        margin: 0;
+        color: #b7d9ea;
+        font-size: 11px;
+        line-height: 1.45;
+        text-align: center;
+      }
+
+      #fallbackAudio {
+        width: 100%;
+        max-width: 340px;
+        height: 38px;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="stage" aria-label="音乐频谱">
+      <div id="spectrum"></div>
+      <button id="playGate" type="button" aria-label="点击播放音乐">
+        <span aria-hidden="true">▶</span>
+        <span id="gateText">点击播放</span>
+      </button>
+      <div id="message" role="status" hidden></div>
+      <div id="fallback" hidden>
+        <p id="fallbackText">这个音源无法进行频谱分析，已切换为普通播放。</p>
+        <audio id="fallbackAudio" controls preload="metadata"></audio>
+      </div>
+    </main>
+    <audio id="audio" preload="metadata" playsinline hidden></audio>
+
+    <script type="module">
+      const params = new URLSearchParams(window.location.search);
+      const source = params.get("src") || params.get("source") || "";
+      const title = params.get("title") || "";
+
+      const stage = document.getElementById("stage");
+      const audio = document.getElementById("audio");
+      const gate = document.getElementById("playGate");
+      const gateText = document.getElementById("gateText");
+      const spectrum = document.getElementById("spectrum");
+      const message = document.getElementById("message");
+      const fallback = document.getElementById("fallback");
+      const fallbackAudio = document.getElementById("fallbackAudio");
+      const fallbackText = document.getElementById("fallbackText");
+
+      let audioMotion = null;
+      let fallbackMode = false;
+
+      function showMessage(text) {
+        message.textContent = text;
+        message.hidden = false;
+      }
+
+      function hideMessage() {
+        message.textContent = "";
+        message.hidden = true;
+      }
+
+      function setGate(visible, label = "点击播放") {
+        gateText.textContent = label;
+        gate.hidden = !visible;
+        stage.classList.toggle("is-waiting", visible);
+      }
+
+      function showFallback(text) {
+        if (fallbackMode) return;
+        fallbackMode = true;
+        try {
+          audio.pause();
+        } catch {
+          /* ignore */
+        }
+        try {
+          audioMotion?.destroy();
+        } catch {
+          /* ignore */
+        }
+        audioMotion = null;
+        setGate(false);
+        hideMessage();
+        spectrum.hidden = true;
+        fallback.hidden = false;
+        fallbackText.textContent = text;
+        fallbackAudio.src = source;
+        fallbackAudio.load();
+        void fallbackAudio.play().catch(() => {});
+      }
+
+      async function startPlayback() {
+        if (!source || fallbackMode) return false;
+        try {
+          const context = audioMotion?.audioCtx;
+          if (context?.state === "suspended") {
+            const resumed = context.resume();
+            // Initial attempts are outside a gesture; don't block on a promise
+            // that may wait forever for the browser's autoplay permission.
+            if (navigator.userActivation?.isActive) await resumed;
+          }
+          if (audio.ended) audio.currentTime = 0;
+          await audio.play();
+          if (context && context.state !== "running") {
+            audio.pause();
+            setGate(true, "点击播放");
+            return false;
+          }
+          setGate(false);
+          hideMessage();
+          return true;
+        } catch {
+          setGate(true, audio.ended ? "重新播放" : "点击播放");
+          return false;
+        }
+      }
+
+      gate.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void startPlayback();
+      });
+
+      stage.addEventListener("click", () => {
+        if (!gate.hidden) void startPlayback();
+      });
+
+      audio.addEventListener("playing", () => {
+        setGate(false);
+        hideMessage();
+      });
+
+      audio.addEventListener("ended", () => {
+        setGate(true, "重新播放");
+      });
+
+      async function init() {
+        if (!source) {
+          setGate(false);
+          showMessage("缺少音频地址。");
+          return;
+        }
+
+        let isRemote = false;
+        try {
+          const url = new URL(source, window.location.href);
+          isRemote = /^https?:$/i.test(url.protocol) && url.origin !== window.location.origin;
+        } catch {
+          isRemote = false;
+        }
+
+        audio.addEventListener("error", () => {
+          if (isRemote) {
+            showFallback("这个远程音源不支持跨域频谱分析，已切换为普通播放。");
+          } else {
+            setGate(false);
+            showMessage("音频加载失败，请检查文件是否还存在。");
+          }
+        });
+
+        if (isRemote) audio.crossOrigin = "anonymous";
+        audio.src = source;
+        audio.load();
+
+        let AudioMotionAnalyzer;
+        try {
+          const module = await import(
+            "/static/vendor/audioMotion-analyzer/audioMotion-analyzer.js?v=4.5.4"
+          );
+          AudioMotionAnalyzer = module.default || module.AudioMotionAnalyzer;
+        } catch (error) {
+          console.warn("audioMotion load failed", error);
+          showFallback("频谱组件加载失败，已切换为普通播放。");
+          return;
+        }
+
+        try {
+          audioMotion = new AudioMotionAnalyzer(spectrum, {
+            source: audio,
+            start: true,
+            mode: 5,
+            minFreq: 30,
+            maxFreq: 16000,
+            smoothing: 0.78,
+            sensitivity: 1.1,
+            minDecibels: -80,
+            maxDecibels: -20,
+            ledBars: true,
+            trueLeds: true,
+            mirror: -1,
+            showPeaks: false,
+            showScaleX: false,
+            showScaleY: false,
+            showFPS: false,
+            showBgColor: false,
+            overlay: true,
+            colorMode: "gradient",
+            maxFPS: 60,
+          });
+
+          audioMotion.registerGradient("petNeon", {
+            colorStops: [
+              { color: "#ff5fd2", level: 0.28 },
+              { color: "#9b6dff", level: 0.52 },
+              { color: "#49b8ff", level: 0.76 },
+              { color: "#a6fbff", level: 1.0 },
+            ],
+          });
+          audioMotion.gradient = "petNeon";
+        } catch (error) {
+          console.warn("audioMotion init failed", error);
+          showFallback("频谱初始化失败，已切换为普通播放。");
+          return;
+        }
+
+        if (title) document.title = title;
+        void startPlayback();
+      }
+
+      void init();
+    </script>
+  </body>
+</html>

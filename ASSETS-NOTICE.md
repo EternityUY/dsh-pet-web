@@ -32,3 +32,14 @@
 - 上游许可：<https://github.com/modelscope/FunASR?tab=readme-ov-file#license>
 
 模型版权和许可归上游作者，使用前请阅读 `models/sensevoice/LICENSE` 和上游许可；如要商用，请自行确认或取得授权。
+
+## audioMotion-analyzer
+
+`web/vendor/audioMotion-analyzer/` 下是 **audioMotion-analyzer 4.5.4** 的浏览器 ES module 构建，用于头顶音乐频谱窗口：
+
+- 上游：<https://github.com/hvianna/audioMotion-analyzer>
+- 许可：**AGPL-3.0-or-later**
+- 许可全文：`web/vendor/audioMotion-analyzer/LICENSE`
+- 说明：`web/vendor/audioMotion-analyzer/README.md`
+
+它是本项目唯一使用 AGPL 的第三方代码。引用它的 `web/music-visualizer/index.html` 频谱页面也按 AGPL-3.0-or-later 分发；本项目其余自有代码仍按 MIT 授权。若你要闭源分发或商业集成，请先确认 AGPL 义务，或把频谱实现替换为自写的 Web Audio + Canvas 方案。
