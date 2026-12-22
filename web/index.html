@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" href="/assets/logo.png">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/style.css?v=0.5.0.7">
+  <link rel="stylesheet" href="/static/style.css?v=0.5.1.4">
 </head>
 <body>
   <div id="app">
@@ -132,6 +132,17 @@
       <input id="micFile" class="mic-file" type="file" accept="audio/*" capture aria-hidden="true" tabindex="-1">
     </footer>
 
+    <div class="head-window" id="headWindow" hidden>
+      <div class="head-window-bar">
+        <span class="head-window-title" id="headWindowTitle"></span>
+        <div class="head-window-actions">
+          <a class="head-window-external" id="headWindowExternal" href="#" target="_blank" rel="noopener noreferrer" title="在新窗口打开" aria-label="在新窗口打开" hidden>↗</a>
+          <button class="head-window-close" id="headWindowClose" type="button" title="关闭" aria-label="关闭">×</button>
+        </div>
+      </div>
+      <div class="head-window-body" id="headWindowBody"></div>
+    </div>
+
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
     <div class="meme-viewer" id="memeViewer" hidden role="dialog" aria-modal="true" aria-label="表情包大图">
@@ -191,6 +202,22 @@
             </span>
             <span class="debug-action-arrow" aria-hidden="true">→</span>
           </button>
+          <button class="debug-action" id="debugMusic" type="button">
+            <span class="debug-action-icon" aria-hidden="true">🎵</span>
+            <span class="debug-action-text">
+              <strong>随机播放音乐</strong>
+              <small>5 秒后触发 · 从已启用的音乐 App 中抽一个</small>
+            </span>
+            <span class="debug-action-arrow" aria-hidden="true">→</span>
+          </button>
+          <button class="debug-action" id="debugVideo" type="button">
+            <span class="debug-action-icon" aria-hidden="true">🎬</span>
+            <span class="debug-action-text">
+              <strong>随机播放视频</strong>
+              <small>5 秒后触发 · 从已启用的视频 App 中抽一个</small>
+            </span>
+            <span class="debug-action-arrow" aria-hidden="true">→</span>
+          </button>
           <div class="debug-wallpaper-row">
             <button class="debug-action" id="debugWallpaper" type="button">
               <span class="debug-action-icon" aria-hidden="true">🖼️</span>
@@ -205,8 +232,29 @@
               <span>触发更新壁纸</span>
             </label>
           </div>
+          <div class="debug-wallpaper-row">
+            <button class="debug-action" id="debugOpenWindow" type="button">
+              <span class="debug-action-icon" aria-hidden="true">🪟</span>
+              <span class="debug-action-text">
+                <strong>打开头顶窗口</strong>
+                <small>5 秒后触发 · 可指定或随机一个窗口</small>
+              </span>
+              <span class="debug-action-arrow" aria-hidden="true">→</span>
+            </button>
+            <label class="debug-check">
+              <select id="debugWindowApp" aria-label="选择头顶窗口 App"></select>
+            </label>
+          </div>
+          <button class="debug-action" id="debugRefreshStatic" type="button">
+            <span class="debug-action-icon" aria-hidden="true">🖼️</span>
+            <span class="debug-action-text">
+              <strong>只刷新静态壁纸</strong>
+              <small>5 秒后触发 · 不抽奖，不改当前背景</small>
+            </span>
+            <span class="debug-action-arrow" aria-hidden="true">→</span>
+          </button>
         </div>
-        <p class="debug-note">点击后会自动关闭面板，5 秒后执行；连续点击以最后一次为准。勾选“触发更新壁纸”时，会先同步刷新静态壁纸再抽；不勾选则只抽现有背景，过期壁纸留给异步事件更新。</p>
+        <p class="debug-note">点击后会自动关闭面板，5 秒后执行；连续点击以最后一次为准。勾选“触发更新壁纸”时，会先同步刷新静态壁纸再抽；不勾选则只抽现有背景，过期壁纸留给异步事件更新。头顶窗口可指定 App 或随机抽一个已启用的自定义 App；“只刷新静态壁纸”不会改当前背景。</p>
       </section>
     </div>
 
@@ -218,6 +266,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/app.js?v=0.5.0.7"></script>
+  <script type="module" src="/static/app.js?v=0.5.1.4"></script>
 </body>
 </html>

@@ -66,6 +66,24 @@ class WallpaperDrawRequest(BaseModel):
     refresh_static: bool = False
 
 
+class DebugEventRequest(BaseModel):
+    kind: str
+    app_id: str | None = None
+    delay_sec: float = 5.0
+    refresh_static: bool = False
+
+
+LOCAL_CONTENT_ROOTS = tuple(
+    (ROOT / name).resolve() for name in ("assets", "content", "web")
+)
+
+
+def _is_local_request(request: Request) -> bool:
+    client = request.client
+    host = (client.host if client else "") or ""
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     _log_missing_animations()
@@ -162,14 +180,19 @@ async def get_memes() -> dict:
 
 
 @app.get("/api/state")
-async def get_state(client_id: str | None = Query(default=None)) -> dict:
-    return service.state(client_id)
+async def get_state(
+    client_id: str | None = Query(default=None),
+    visible: bool | None = Query(default=None),
+    ready: bool | None = Query(default=None),
+) -> dict:
+    return service.state(client_id, visible=visible, ready=ready)
 
 
 @app.get("/api/schedule")
 async def get_schedule(
     start: date | None = Query(default=None),
     end: date | None = Query(default=None),
+    include_ambient: bool = Query(default=False),
 ) -> dict:
     today = service.schedule.now().date()
     start_date = start or end or today
@@ -178,9 +201,59 @@ async def get_schedule(
         raise HTTPException(status_code=400, detail="结束日期不能早于开始日期")
     if (end_date - start_date).days > 7:
         raise HTTPException(status_code=400, detail="一次最多查看 8 天")
-    data = service.schedule.schedule_snapshot(start_date, end_date)
+    data = service.schedule.schedule_snapshot(
+        start_date, end_date, include_ambient=include_ambient
+    )
     data["ok"] = True
     return data
+
+
+@app.post("/api/debug/events/request")
+async def request_debug_event(
+    request: Request,
+    payload: DebugEventRequest,
+) -> dict:
+    if not config.debug.enabled:
+        raise HTTPException(status_code=403, detail="调试入口已关闭")
+    if not _is_local_request(request):
+        if not config.debug.allow_remote:
+            raise HTTPException(status_code=403, detail="调试入口只允许本机访问")
+        token = request.headers.get("x-debug-token") or ""
+        if not config.debug.token or token != config.debug.token:
+            raise HTTPException(status_code=403, detail="调试令牌无效")
+    result = service.schedule.request_debug_event(
+        kind=payload.kind,
+        app_id=payload.app_id,
+        delay_sec=payload.delay_sec,
+        refresh_static=payload.refresh_static,
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=str(result.get("error") or "bad_request"))
+    return result
+
+
+@app.get("/api/headwindow/local/{path:path}")
+async def headwindow_local(path: str) -> FileResponse:
+    """Serve local music/video/game/page files for head-top windows.
+
+    Only the project's content directories are exposed.  Keeping this behind a
+    route (instead of serving the whole project root) makes local resources and
+    remote URLs equally usable without exposing .env / pet.db.
+    """
+
+    if not path or "\x00" in path:
+        raise HTTPException(status_code=404, detail="文件不存在")
+    target = (ROOT / path).resolve()
+    if not any(
+        target == base or base in target.parents for base in LOCAL_CONTENT_ROOTS
+    ):
+        raise HTTPException(status_code=404, detail="文件不存在")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return FileResponse(
+        target,
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 @app.get("/api/wallpapers")

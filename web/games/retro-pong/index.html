@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Retro Pong</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --phosphor: #8dffb0;
+      --dim: rgba(141, 255, 176, 0.38);
+      --bg: #030d08;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: var(--bg);
+      font-family: "Courier New", Courier, monospace;
+    }
+    body { user-select: none; -webkit-user-select: none; }
+    .wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 50% 45%, #071f13 0%, #030d08 64%, #010604 100%);
+    }
+    .wrap::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: repeating-linear-gradient(
+        0deg,
+        rgba(0, 0, 0, 0.17) 0,
+        rgba(0, 0, 0, 0.17) 1px,
+        transparent 1px,
+        transparent 3px
+      );
+      box-shadow: inset 0 0 54px rgba(0, 0, 0, 0.62);
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      image-rendering: pixelated;
+    }
+    .badge {
+      position: absolute;
+      z-index: 2;
+      top: 9px;
+      left: 10px;
+      padding: 2px 7px;
+      border: 1px solid rgba(141, 255, 176, 0.35);
+      border-radius: 3px;
+      background: rgba(2, 16, 9, 0.6);
+      color: var(--phosphor);
+      font-size: clamp(9px, 2.5vw, 11px);
+      font-weight: 700;
+      letter-spacing: 0.13em;
+      text-shadow: 0 0 7px rgba(141, 255, 176, 0.7);
+    }
+    .badge::before {
+      content: "";
+      display: inline-block;
+      width: 5px;
+      height: 5px;
+      margin-right: 5px;
+      border-radius: 50%;
+      background: var(--phosphor);
+      box-shadow: 0 0 7px var(--phosphor);
+      animation: blink 1.4s steps(2, end) infinite;
+    }
+    .mode {
+      position: absolute;
+      z-index: 3;
+      left: 50%;
+      bottom: 8px;
+      transform: translateX(-50%);
+      max-width: calc(100% - 18px);
+      padding: 4px 10px;
+      border: 1px solid rgba(141, 255, 176, 0.32);
+      border-radius: 4px;
+      background: rgba(3, 18, 10, 0.82);
+      color: var(--phosphor);
+      font: inherit;
+      font-size: clamp(9px, 2.5vw, 11px);
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      white-space: nowrap;
+      text-shadow: 0 0 6px rgba(141, 255, 176, 0.45);
+      transition: border-color 120ms ease, background 120ms ease;
+    }
+    .mode:hover,
+    .mode:focus-visible {
+      border-color: rgba(141, 255, 176, 0.78);
+      background: rgba(8, 40, 20, 0.9);
+      outline: none;
+    }
+    @keyframes blink {
+      50% { opacity: 0.25; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .badge::before { animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <canvas id="game" width="480" height="300" aria-label="复古自动乒乓游戏"></canvas>
+    <div class="badge" id="badge">AUTO</div>
+    <button class="mode" id="modeButton" type="button">自动对打 · 点击切换手动</button>
+  </div>
+  <script>
+    (() => {
+      "use strict";
+
+      const canvas = document.getElementById("game");
+      const ctx = canvas.getContext("2d", { alpha: false });
+      const badge = document.getElementById("badge");
+      const modeButton = document.getElementById("modeButton");
+
+      const W = canvas.width;
+      const H = canvas.height;
+      const BALL_R = 4;
+      const PADDLE_W = 9;
+      const PADDLE_H = 62;
+      const PADDLE_MARGIN = 18;
+      const PADDLE_TOP = 5;
+      const PADDLE_MAX_Y = H - PADDLE_H - PADDLE_TOP;
+      const BASE_BALL_SPEED = 215;
+      const MAX_BALL_SPEED = 520;
+
+      const state = {
+        auto: true,
+        pointerTarget: null,
+        left: {
+          x: PADDLE_MARGIN,
+          y: H / 2 - PADDLE_H / 2,
+          score: 0,
+          error: 0,
+          errorUntil: 0,
+        },
+        right: {
+          x: W - PADDLE_MARGIN - PADDLE_W,
+          y: H / 2 - PADDLE_H / 2,
+          score: 0,
+          error: 0,
+          errorUntil: 0,
+        },
+        ball: {
+          x: W / 2,
+          y: H / 2,
+          vx: 0,
+          vy: 0,
+          serveDelay: 0.7,
+          serveDirection: 1,
+        },
+        last: 0,
+      };
+
+      function clamp(value, min, max) {
+        return Math.min(max, Math.max(min, value));
+      }
+
+      function setMode(auto) {
+        state.auto = Boolean(auto);
+        badge.textContent = state.auto ? "AUTO" : "MANUAL";
+        modeButton.textContent = state.auto
+          ? "自动对打 · 点击切换手动"
+          : "手动控制 · 移动鼠标/手指";
+        state.pointerTarget = null;
+      }
+
+      function serve(direction) {
+        const ball = state.ball;
+        ball.x = W / 2;
+        ball.y = H / 2;
+        ball.serveDirection = direction;
+        ball.serveDelay = 0.75;
+        ball.vx = 0;
+        ball.vy = 0;
+      }
+
+      function releaseServe() {
+        const ball = state.ball;
+        const angle = (Math.random() * 2 - 1) * 0.9;
+        ball.vx = Math.cos(angle) * BASE_BALL_SPEED * ball.serveDirection;
+        ball.vy = Math.sin(angle) * BASE_BALL_SPEED;
+      }
+
+      function predictY(time) {
+        const ball = state.ball;
+        const top = BALL_R;
+        const bottom = H - BALL_R;
+        const span = bottom - top;
+        let pos = ball.y + ball.vy * time - top;
+        const period = span * 2;
+        pos = ((pos % period) + period) % period;
+        if (pos > span) pos = period - pos;
+        return top + pos;
+      }
+
+      function updatePaddle(paddle, target, dt, speed) {
+        const center = paddle.y + PADDLE_H / 2;
+        const diff = target - center;
+        const step = speed * dt;
+        if (Math.abs(diff) <= step) {
+          paddle.y += diff;
+        } else {
+          paddle.y += Math.sign(diff) * step;
+        }
+        paddle.y = clamp(paddle.y, PADDLE_TOP, PADDLE_MAX_Y);
+      }
+
+      function updateAI(paddle, isLeft, dt, now, skill) {
+        const ball = state.ball;
+        const movingToward = isLeft ? ball.vx < 0 : ball.vx > 0;
+        let target = H / 2;
+        if (movingToward && Math.abs(ball.vx) > 1) {
+          const paddleCenter = paddle.x + PADDLE_W / 2;
+          const time = (paddleCenter - ball.x) / ball.vx;
+          if (time > 0) target = predictY(time);
+        }
+        if (now >= paddle.errorUntil) {
+          paddle.error = (Math.random() * 2 - 1) * (38 + skill * 10);
+          paddle.errorUntil = now + 0.34 + Math.random() * 0.28;
+        }
+        updatePaddle(paddle, target + paddle.error, dt, 292 - skill * 22);
+      }
+
+      function bouncePaddle(paddle, isLeft) {
+        const ball = state.ball;
+        const overlapsY =
+          ball.y + BALL_R >= paddle.y &&
+          ball.y - BALL_R <= paddle.y + PADDLE_H;
+        if (!overlapsY) return false;
+
+        if (isLeft && ball.vx < 0 && ball.x - BALL_R <= paddle.x + PADDLE_W) {
+          const offset = (ball.y - (paddle.y + PADDLE_H / 2)) / (PADDLE_H / 2);
+          ball.x = paddle.x + PADDLE_W + BALL_R;
+          ball.vx = Math.abs(ball.vx) * 1.045;
+          ball.vy = clamp(ball.vy + offset * 55, -320, 320);
+          return true;
+        }
+        if (!isLeft && ball.vx > 0 && ball.x + BALL_R >= paddle.x) {
+          const offset = (ball.y - (paddle.y + PADDLE_H / 2)) / (PADDLE_H / 2);
+          ball.x = paddle.x - BALL_R;
+          ball.vx = -Math.abs(ball.vx) * 1.045;
+          ball.vy = clamp(ball.vy + offset * 55, -320, 320);
+          return true;
+        }
+        return false;
+      }
+
+      function limitBallSpeed() {
+        const ball = state.ball;
+        const speed = Math.hypot(ball.vx, ball.vy);
+        if (speed > MAX_BALL_SPEED) {
+          const scale = MAX_BALL_SPEED / speed;
+          ball.vx *= scale;
+          ball.vy *= scale;
+        }
+      }
+
+      function updateBall(dt) {
+        const ball = state.ball;
+        if (ball.serveDelay > 0) {
+          ball.serveDelay -= dt;
+          if (ball.serveDelay <= 0) releaseServe();
+          return;
+        }
+        ball.x += ball.vx * dt;
+        ball.y += ball.vy * dt;
+
+        if (ball.y - BALL_R <= 0) {
+          ball.y = BALL_R;
+          ball.vy = Math.abs(ball.vy);
+        } else if (ball.y + BALL_R >= H) {
+          ball.y = H - BALL_R;
+          ball.vy = -Math.abs(ball.vy);
+        }
+
+        if (bouncePaddle(state.left, true) || bouncePaddle(state.right, false)) {
+          limitBallSpeed();
+        }
+
+        if (ball.x + BALL_R < 0) {
+          state.right.score += 1;
+          serve(-1);
+        } else if (ball.x - BALL_R > W) {
+          state.left.score += 1;
+          serve(1);
+        }
+      }
+
+      function update(dt, now) {
+        updateBall(dt);
+        if (state.auto) {
+          updateAI(state.left, true, dt, now, 0.5);
+        } else {
+          const target = state.pointerTarget;
+          updatePaddle(
+            state.left,
+            target === null ? state.left.y + PADDLE_H / 2 : target,
+            dt,
+            640
+          );
+        }
+        updateAI(state.right, false, dt, now, 0.5);
+      }
+
+      function drawPaddle(paddle) {
+        ctx.save();
+        ctx.shadowColor = "rgba(141, 255, 176, 0.95)";
+        ctx.shadowBlur = 12;
+        ctx.fillStyle = "#8dffb0";
+        ctx.fillRect(paddle.x, paddle.y, PADDLE_W, PADDLE_H);
+        ctx.restore();
+      }
+
+      function drawBall() {
+        const ball = state.ball;
+        ctx.save();
+        ctx.shadowColor = "rgba(213, 255, 227, 0.95)";
+        ctx.shadowBlur = 15;
+        ctx.fillStyle = "#dcffe8";
+        ctx.beginPath();
+        ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawScores() {
+        ctx.save();
+        ctx.font = "700 38px 'Courier New', monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = "rgba(141, 255, 176, 0.27)";
+        ctx.fillText(String(state.left.score), W / 2 - 74, 34);
+        ctx.fillText(String(state.right.score), W / 2 + 74, 34);
+        ctx.font = "700 10px 'Courier New', monospace";
+        ctx.fillStyle = "rgba(141, 255, 176, 0.4)";
+        ctx.fillText("P1", W / 2 - 74, 22);
+        ctx.fillText("CPU", W / 2 + 74, 22);
+        ctx.restore();
+      }
+
+      function draw() {
+        const gradient = ctx.createLinearGradient(0, 0, 0, H);
+        gradient.addColorStop(0, "#04140c");
+        gradient.addColorStop(0.55, "#020b06");
+        gradient.addColorStop(1, "#010503");
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, W, H);
+
+        ctx.strokeStyle = "rgba(141, 255, 176, 0.055)";
+        ctx.lineWidth = 1;
+        for (let y = 20; y < H; y += 20) {
+          ctx.beginPath();
+          ctx.moveTo(0, y + 0.5);
+          ctx.lineTo(W, y + 0.5);
+          ctx.stroke();
+        }
+
+        ctx.save();
+        ctx.setLineDash([7, 10]);
+        ctx.strokeStyle = "rgba(141, 255, 176, 0.28)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(W / 2, 0);
+        ctx.lineTo(W / 2, H);
+        ctx.stroke();
+        ctx.restore();
+
+        drawScores();
+        drawPaddle(state.left);
+        drawPaddle(state.right);
+        drawBall();
+      }
+
+      function frame(nowMs) {
+        if (!state.last) state.last = nowMs;
+        const dt = Math.min(0.033, Math.max(0, (nowMs - state.last) / 1000));
+        state.last = nowMs;
+        if (dt > 0) update(dt, nowMs / 1000);
+        draw();
+        requestAnimationFrame(frame);
+      }
+
+      function pointerY(event) {
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.height) return null;
+        return clamp(((event.clientY - rect.top) / rect.height) * H, 0, H);
+      }
+
+      canvas.addEventListener("pointermove", (event) => {
+        if (state.auto) return;
+        state.pointerTarget = pointerY(event);
+      });
+      canvas.addEventListener("pointerdown", (event) => {
+        if (state.auto) return;
+        state.pointerTarget = pointerY(event);
+        if (canvas.setPointerCapture) {
+          try {
+            canvas.setPointerCapture(event.pointerId);
+          } catch {
+            /* pointer capture is optional */
+          }
+        }
+      });
+      modeButton.addEventListener("click", () => setMode(!state.auto));
+      document.addEventListener("visibilitychange", () => {
+        state.last = 0;
+      });
+
+      serve(1);
+      setMode(true);
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>

@@ -54,10 +54,7 @@ class PetService:
         self.busy = False
         self.latest_bubble: dict[str, Any] | None = self.db.latest_assistant()
         self.latest_animation: dict[str, Any] | None = None
-        self.clients: dict[str, float] = {}
-        self.next_whisper_at = time.time() + config.pet.whisper_interval_sec
-        self._task: asyncio.Task[None] | None = None
-        self._stopping = False
+        self.clients: dict[str, dict[str, Any]] = {}
         self._last_meme_name: str | None = None
         self._auto_meme_ready_at = 0.0
         self.wallpapers = WallpaperService(config, llm, assets_dir.parent)
@@ -68,6 +65,8 @@ class PetService:
             self.sentences,
             llm,
             has_active_client=self.has_active_client,
+            has_ready_client=self.has_ready_client,
+            has_visible_client=self.has_visible_client,
             on_message=self._publish_message,
             on_animation=self._publish_animation,
             wallpaper=self.wallpapers,
@@ -116,40 +115,71 @@ class PetService:
 
     # ----- lifecycle -----------------------------------------------------
     async def start(self) -> None:
-        self._stopping = False
         await self.schedule.start()
         if self.config.wallpaper.enabled and self.wallpapers.needs_refresh():
             self.schedule.request_wallpaper_refresh(reason="startup")
-        if self.legacy_whisper_enabled and self._task is None:
-            self._task = asyncio.create_task(self._whisper_loop(), name="pet-web-whisper")
 
     async def stop(self) -> None:
-        self._stopping = True
-        if self._task is not None:
-            self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-            self._task = None
         await self.schedule.stop()
         await self.wallpapers.close()
 
     # ----- active clients ------------------------------------------------
-    def touch_client(self, client_id: str | None) -> None:
+    def touch_client(
+        self,
+        client_id: str | None,
+        *,
+        visible: bool | None = None,
+        ready: bool | None = None,
+    ) -> None:
         key = (client_id or "_anonymous")[:100]
         now = time.time()
-        self.clients[key] = now
+        previous = self.clients.get(key) or {}
+        self.clients[key] = {
+            "last_seen": now,
+            "visible": bool(visible) if visible is not None else bool(previous.get("visible", False)),
+            "ready": bool(ready) if ready is not None else bool(previous.get("ready", False)),
+        }
         if len(self.clients) > 64:
             cutoff = now - 600
-            self.clients = {k: v for k, v in self.clients.items() if v >= cutoff}
+            self.clients = {
+                k: value
+                for k, value in self.clients.items()
+                if float(value.get("last_seen") or 0) >= cutoff
+            }
+
+    def _fresh_client_states(self, now: float | None = None) -> list[dict[str, Any]]:
+        current = time.time() if now is None else now
+        return [
+            value
+            for value in self.clients.values()
+            if current - float(value.get("last_seen") or 0) <= 25.0
+        ]
 
     def active_client_count(self, now: float | None = None) -> int:
-        current = time.time() if now is None else now
-        return sum(1 for stamp in self.clients.values() if current - stamp <= 25.0)
+        return len(self._fresh_client_states(now))
+
+    def visible_client_count(self, now: float | None = None) -> int:
+        return sum(
+            1
+            for value in self._fresh_client_states(now)
+            if value.get("visible")
+        )
+
+    def ready_client_count(self, now: float | None = None) -> int:
+        return sum(
+            1
+            for value in self._fresh_client_states(now)
+            if value.get("visible") and value.get("ready")
+        )
 
     def has_active_client(self) -> bool:
         return self.active_client_count() > 0
+
+    def has_visible_client(self) -> bool:
+        return self.visible_client_count() > 0
+
+    def has_ready_client(self) -> bool:
+        return self.ready_client_count() > 0
 
     # ----- chat ----------------------------------------------------------
     async def chat(self, text: str, client_id: str | None = None) -> dict[str, Any]:
@@ -230,7 +260,9 @@ class PetService:
                 if meme:
                     self._last_meme_name = meme
                 self.latest_bubble = assistant_msg
-                self.next_whisper_at = time.time() + self.config.pet.whisper_interval_sec
+                self.schedule.next_whisper_at = (
+                    time.time() + self.config.pet.whisper_interval_sec
+                )
                 return {
                     "user": user_msg,
                     "assistant": assistant_msg,
@@ -438,33 +470,12 @@ class PetService:
                 if meme:
                     self._last_meme_name = meme
                 self.latest_bubble = message
-                self.next_whisper_at = time.time() + self.config.pet.whisper_interval_sec
+                self.schedule.next_whisper_at = (
+                    time.time() + self.config.pet.whisper_interval_sec
+                )
                 return message
             finally:
                 self.busy = False
-
-    async def _whisper_loop(self) -> None:
-        while not self._stopping:
-            await asyncio.sleep(1.0)
-            if self._stopping:
-                break
-            if not self.legacy_whisper_enabled:
-                continue
-            if self.schedule.night_active or self.schedule.muted:
-                continue
-            if not self.llm.available or self.busy:
-                continue
-            if not self.has_active_client():
-                continue
-            if time.time() < self.next_whisper_at:
-                continue
-            try:
-                await self.whisper(manual=False)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                log.warning("automatic whisper failed: %s", exc)
-                self.next_whisper_at = time.time() + self.config.pet.whisper_interval_sec
 
     # ----- wallpapers -----------------------------------------------------
     async def draw_wallpaper(self, *, refresh_static: bool = False) -> dict[str, Any]:
@@ -498,20 +509,31 @@ class PetService:
         return result
 
     # ----- state / bootstrap --------------------------------------------
-    def state(self, client_id: str | None = None) -> dict[str, Any]:
+    def _next_whisper_sec(self) -> int | None:
+        if not self.schedule.legacy_whisper_enabled or not self.llm.available:
+            return None
+        return max(0, int(self.schedule.next_whisper_at - time.time()))
+
+    def state(
+        self,
+        client_id: str | None = None,
+        *,
+        visible: bool | None = None,
+        ready: bool | None = None,
+    ) -> dict[str, Any]:
         now = time.time()
-        self.touch_client(client_id)
-        next_whisper_sec: int | None = None
-        if self.legacy_whisper_enabled and self.llm.available:
-            next_whisper_sec = max(0, int(self.next_whisper_at - now))
+        self.touch_client(client_id, visible=visible, ready=ready)
         return {
             "latest_bubble": self.latest_bubble,
             "latest_animation": self.latest_animation,
+            "latest_window": self.schedule.latest_window,
             "busy": self.busy,
             "night": self.schedule.public_state(),
             "wallpaper": {"current": self.wallpapers.snapshot().get("current")},
-            "next_whisper_sec": next_whisper_sec,
+            "next_whisper_sec": self._next_whisper_sec(),
             "active_clients": self.active_client_count(now),
+            "visible_clients": self.visible_client_count(now),
+            "ready_clients": self.ready_client_count(now),
             "chat_count": self.db.chat_count(),
             "chat_max_id": self.db.latest_chat_id(),
             "chat_clear_seq": self.db.chat_clear_seq(),
@@ -542,9 +564,7 @@ class PetService:
         return formats
 
     def bootstrap(self) -> dict[str, Any]:
-        next_whisper_sec = None
-        if self.legacy_whisper_enabled and self.llm.available:
-            next_whisper_sec = max(0, int(self.next_whisper_at - time.time()))
+        next_whisper_sec = self._next_whisper_sec()
         return {
             "app": {
                 "name": self.config.app.name,
@@ -561,6 +581,7 @@ class PetService:
                 "random_action_max_sec": self.config.pet.random_action_max_sec,
                 "schedule_browse_chance": self.config.pet.schedule_browse_chance,
                 "wallpaper_change_chance": self.config.pet.wallpaper_change_chance,
+                "headwindow_chance": self.config.pet.headwindow_chance,
                 "click_sound_enabled": self.config.pet.click_sound_enabled,
                 "click_sound_volume": self.config.pet.click_sound_volume,
             },
@@ -586,8 +607,10 @@ class PetService:
                 self.latest_bubble["id"] if self.latest_bubble is not None else None
             ),
             "latest_animation": self.latest_animation,
+            "latest_window": self.schedule.latest_window,
             "night": self.schedule.public_state(),
             "wallpaper": self.wallpapers.snapshot(),
+            "headwindow": self.schedule.headwindow_payload(),
             "next_whisper_sec": next_whisper_sec,
             "chat_clear_seq": self.db.chat_clear_seq(),
             "formats": self.available_formats(),
@@ -600,7 +623,7 @@ class PetService:
             try:
                 removed, clear_seq = self.db.clear_chat()
                 self.latest_bubble = None
-                self.next_whisper_at = (
+                self.schedule.next_whisper_at = (
                     time.time() + self.config.pet.whisper_interval_sec
                 )
                 return {"removed": removed, "chat_clear_seq": clear_seq}

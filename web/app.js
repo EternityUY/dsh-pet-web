@@ -52,8 +52,18 @@ const els = {
   debugClose: document.getElementById("debugClose"),
   debugBrowseSchedule: document.getElementById("debugBrowseSchedule"),
   debugRandomAction: document.getElementById("debugRandomAction"),
+  debugMusic: document.getElementById("debugMusic"),
+  debugVideo: document.getElementById("debugVideo"),
   debugWallpaper: document.getElementById("debugWallpaper"),
   debugRefreshWallpaper: document.getElementById("debugRefreshWallpaper"),
+  debugOpenWindow: document.getElementById("debugOpenWindow"),
+  debugWindowApp: document.getElementById("debugWindowApp"),
+  debugRefreshStatic: document.getElementById("debugRefreshStatic"),
+  headWindow: document.getElementById("headWindow"),
+  headWindowTitle: document.getElementById("headWindowTitle"),
+  headWindowBody: document.getElementById("headWindowBody"),
+  headWindowClose: document.getElementById("headWindowClose"),
+  headWindowExternal: document.getElementById("headWindowExternal"),
   scheduleViewer: document.getElementById("scheduleViewer"),
   scheduleViewerBackdrop: document.getElementById("scheduleViewerBackdrop"),
   scheduleViewerClose: document.getElementById("scheduleViewerClose"),
@@ -159,6 +169,17 @@ const state = {
   nightMuted: false,
   sleeping: false,
   seenAnimationId: null,
+  seenWindowId: null,
+  headWindowOpen: false,
+  headWindowCommand: null,
+  headWindowApp: null,
+  headWindowPaused: false,
+  headWindowMedia: null,
+  headWindowLoadTimer: null,
+  headWindowTtlTimer: null,
+  headWindowToken: 0,
+  headWindowConfig: { enabled: false, apps: [] },
+  headWindowApps: new Map(),
   clickSoundEnabled: true,
   clickSoundVolume: 0.35,
   clickSoundUrl: "/assets/sound/click-duck.wav",
@@ -173,7 +194,6 @@ const state = {
   wallpaperApplyToken: 0,
   wallpaperLotteryToken: 0,
   wallpaperCodeCache: new Map(),
-  randomActionTimer: null,
   lastRandomAction: null,
   scheduleViewerOpen: false,
   scheduleViewerLoading: false,
@@ -189,7 +209,6 @@ const state = {
   scheduleNotebookPausedByTouch: false,
   scheduleNotebookSession: 0,
   scheduleNotebookWaiters: [],
-  debugActionTimer: null,
   nextWhisperSec: null,
   whisperEnabled: true,
   whisperInterval: 300,
@@ -748,6 +767,8 @@ function applyBootstrap(boot, anim, memes) {
   state.nightMuted = Boolean(boot.night?.muted);
   state.sleeping = Boolean(boot.night?.sleeping || boot.night?.muted);
   state.seenAnimationId = boot.latest_animation?.id ?? null;
+  state.seenWindowId = boot.latest_window?.id ?? null;
+  state.headWindowConfig = boot.headwindow || { enabled: false, apps: [] };
 
   const idle = (anim.idle && anim.idle[0]) || "待机呼吸休闲";
   const thinking = anim.thinking || "工作状态-思考冒泡";
@@ -962,6 +983,7 @@ class PetRenderer {
     this.pet.style.left = `${this.position.x}px`;
     this.pet.style.top = `${this.position.y}px`;
     this.updateBubbleSide();
+    if (state.headWindowOpen) positionHeadWindow();
   }
 
   setPosition(x, y) {
@@ -1586,7 +1608,6 @@ function applyNightState(night) {
   const nextActive = Boolean(night.active);
   const nextMuted = Boolean(night.muted);
   const nextSleeping = Boolean(night.sleeping || night.muted);
-  const wasActive = state.nightActive;
   const wasMuted = state.nightMuted;
   const wasSleeping = state.sleeping;
   state.nightActive = nextActive;
@@ -1595,6 +1616,9 @@ function applyNightState(night) {
 
   if (nextMuted && !wasMuted) {
     stopSpeech();
+  }
+  if ((nextActive || nextMuted) && state.headWindowOpen) {
+    closeHeadWindow({ restoreIdle: false, reason: "night" });
   }
   if (nextActive && state.scheduleNotebookOpen) {
     closeScheduleNotebook({ restoreIdle: false });
@@ -1605,12 +1629,6 @@ function applyNightState(night) {
     } else if (!nextSleeping && wasSleeping) {
       renderer.wakeUp();
     }
-  }
-  if (nextActive) {
-    clearTimeout(state.randomActionTimer);
-    state.randomActionTimer = null;
-  } else if (wasActive) {
-    scheduleRandomAction();
   }
   updateSoundUI();
   updateStatus();
@@ -1995,9 +2013,21 @@ function closeScheduleViewer() {
   els.scheduleBtn.focus({ preventScroll: true });
 }
 
-const DEBUG_TRIGGER_DELAY_MS = 5000;
-
 function openDebugViewer() {
+  if (els.debugWindowApp) {
+    els.debugWindowApp.replaceChildren();
+    const randomOption = document.createElement("option");
+    randomOption.value = "";
+    randomOption.textContent = "🎲 随机已启用窗口";
+    els.debugWindowApp.appendChild(randomOption);
+    for (const app of state.headWindowApps.values()) {
+      if (app.enabled === false) continue;
+      const option = document.createElement("option");
+      option.value = app.id;
+      option.textContent = app.title || app.id;
+      els.debugWindowApp.appendChild(option);
+    }
+  }
   els.debugViewer.hidden = false;
   els.debugClose.focus({ preventScroll: true });
 }
@@ -2008,58 +2038,34 @@ function closeDebugViewer() {
   els.debugBtn.focus({ preventScroll: true });
 }
 
-function scheduleDebugAction(action, options = {}) {
-  if (state.debugActionTimer) {
-    clearTimeout(state.debugActionTimer);
-    state.debugActionTimer = null;
-  }
+async function requestDebugEvent(kind, options = {}) {
   const labels = {
-    schedule_browse: "自己翻看日程本",
+    browse: "自己翻看日程本",
     random_action: "自己做个随机动作",
+    music: "播放音乐",
+    video: "播放视频",
     wallpaper: "自己换背景",
+    window: "打开头顶窗口",
+    refresh_static: "更新静态壁纸",
   };
-  state.debugActionTimer = setTimeout(() => {
-    state.debugActionTimer = null;
-    if (action === "wallpaper") {
-      void triggerWallpaperChange({
-        refreshStatic: Boolean(options.refreshStatic),
-        debug: true,
-      });
-      return;
-    }
-    if (action === "schedule_browse") {
-      if (state.nightActive || state.sleeping) {
-        showToast("夜间不翻日程本", "error", 4200);
-        return;
-      }
-      if (!canBrowseSchedule()) {
-        showToast("这次没触发：桌宠现在不空闲", "error", 4200);
-        return;
-      }
-      void openScheduleNotebook().then((opened) => {
-        if (!opened) {
-          showToast(
-            "日程本这次没翻开：可能不空闲，或今天/明天没日程",
-            "error",
-            5000
-          );
-        }
-      });
-      return;
-    }
-    if (action === "random_action") {
-      if (state.nightActive) {
-        showToast("夜间不触发普通随机动作", "error", 4200);
-        return;
-      }
-      if (!renderer || renderer.mode === "drag") {
-        showToast("桌宠现在不方便动作，这次没触发", "error", 4200);
-        return;
-      }
-      triggerRandomAction();
-    }
-  }, DEBUG_TRIGGER_DELAY_MS);
-  showToast(`5 秒后${labels[action] || "执行调试动作"}`, "info", 2400);
+  try {
+    const result = await fetchJSON("/api/debug/events/request", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind,
+        app_id: options.appId || null,
+        delay_sec: Number.isFinite(Number(options.delaySec)) ? Number(options.delaySec) : 5,
+        refresh_static: Boolean(options.refreshStatic),
+      }),
+    });
+    const delay = Number(options.delaySec ?? 5);
+    showToast(`${delay} 秒后${labels[kind] || "执行调试动作"}`, "info", 2400);
+    return result;
+  } catch (error) {
+    showToast(error.message || "调试事件请求失败", "error", 4200);
+    return null;
+  }
 }
 
 function scheduleNotebookSessionActive(token) {
@@ -2178,6 +2184,14 @@ function canBrowseSchedule() {
 async function openScheduleNotebook() {
   if (state.scheduleNotebookOpen) return true;
   if (!canBrowseSchedule()) return false;
+  return openHeadWindow({
+    app_id: "schedule-notebook",
+    title: "翻看日程本",
+    ttl_sec: Number(state.headWindowConfig?.ttl_sec) || 60,
+  });
+}
+
+async function mountScheduleNotebookContent() {
   const token = ++state.scheduleNotebookSession;
   state.scheduleNotebookOpen = true;
   state.scheduleNotebookPaused = false;
@@ -2187,7 +2201,7 @@ async function openScheduleNotebook() {
   state.scheduleNotebookDays = [];
   state.scheduleNotebookDay = 0;
   els.scheduleNotebook.hidden = true;
-  renderer.playThinking();
+  if (renderer && !state.nightActive && !state.sleeping) renderer.playThinking();
 
   const today = new Date();
   const start = localDateKey(today);
@@ -2199,26 +2213,21 @@ async function openScheduleNotebook() {
     }
     const days = Array.isArray(data.days) ? data.days : [];
     if (!days.some((day) => Array.isArray(day.events) && day.events.length)) {
-      closeScheduleNotebook();
       return false;
     }
     state.scheduleNotebookData = data;
     state.scheduleNotebookDays = days;
-    els.stage.classList.add("has-notebook");
     els.scheduleNotebook.hidden = false;
     renderNotebookDay(0);
-    renderer.updateBubbleSide();
+    renderer?.updateBubbleSide();
     void runNotebookSequence(token);
     return true;
   } catch (error) {
-    if (token === state.scheduleNotebookSession) {
-      closeScheduleNotebook();
-    }
     return false;
   }
 }
 
-function closeScheduleNotebook({ restoreIdle = true } = {}) {
+function cleanupScheduleNotebook({ restoreIdle = true } = {}) {
   const wasOpen = state.scheduleNotebookOpen;
   state.scheduleNotebookOpen = false;
   state.scheduleNotebookSession += 1;
@@ -2229,7 +2238,6 @@ function closeScheduleNotebook({ restoreIdle = true } = {}) {
     els.scheduleNotebook.hidden = true;
     els.scheduleNotebook.classList.remove("is-below", "is-flipping");
   }
-  els.stage.classList.remove("has-notebook");
   state.scheduleNotebookPaused = false;
   state.scheduleNotebookHovered = false;
   state.scheduleNotebookPausedByTouch = false;
@@ -2244,6 +2252,14 @@ function closeScheduleNotebook({ restoreIdle = true } = {}) {
     renderer.playIdle();
   }
   renderer?.updateBubbleSide();
+}
+
+function closeScheduleNotebook({ restoreIdle = true, reason = "" } = {}) {
+  if (state.headWindowOpen && state.headWindowApp?.id === "schedule-notebook") {
+    closeHeadWindow({ restoreIdle, reason });
+    return;
+  }
+  cleanupScheduleNotebook({ restoreIdle });
 }
 
 /* -------------------------------------------------------------------------
@@ -2297,6 +2313,375 @@ function triggerRandomAction({ silent = false } = {}) {
     return;
   }
   renderer.playAction(name, { source: "random" });
+}
+
+/* -------------------------------------------------------------------------
+ * Head-top window host
+ * ---------------------------------------------------------------------- */
+function normalizeHeadWindowKind(kind) {
+  const text = String(kind || "iframe").trim().toLowerCase();
+  if (["music", "audio"].includes(text)) return "media";
+  if (text === "video") return "media";
+  if (["web", "link", "url", "page", "html", "game"].includes(text)) return "iframe";
+  if (["dom", "iframe", "media"].includes(text)) return text;
+  return "iframe";
+}
+
+function resolveHeadWindowSource(source) {
+  const text = String(source || "").trim();
+  if (!text) return "";
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text) || text.startsWith("//") || text.startsWith("/")) {
+    return text;
+  }
+  const normalized = text.replace(/\\/g, "/").replace(/^\.?\//, "");
+  return `/api/headwindow/local/${normalized
+    .split("/")
+    .map((part) => encodeURIComponent(part))
+    .join("/")}`;
+}
+
+function headWindowIframeAllow(app) {
+  if (app.allow) return String(app.allow);
+  return [
+    "autoplay",
+    "fullscreen",
+    "picture-in-picture",
+    "encrypted-media",
+    "clipboard-read",
+    "clipboard-write",
+    "gamepad",
+    "camera",
+    "microphone",
+    "geolocation",
+    "payment",
+    "display-capture",
+    "web-share",
+    "xr-spatial-tracking",
+  ].join("; ");
+}
+
+function registerHeadWindowApp(app) {
+  if (!app || !app.id) return;
+  const kind = normalizeHeadWindowKind(app.kind);
+  state.headWindowApps.set(String(app.id), {
+    ...app,
+    id: String(app.id),
+    kind,
+    title: String(app.title || app.id),
+  });
+}
+
+function registerHeadWindowBuiltins() {
+  registerHeadWindowApp({
+    id: "schedule-notebook",
+    title: "翻看日程本",
+    kind: "dom",
+    width: 340,
+    height: 260,
+    element: () => els.scheduleNotebook,
+    mount: () => mountScheduleNotebookContent(),
+    unmount: (options) => cleanupScheduleNotebook(options || {}),
+  });
+  registerHeadWindowApp({
+    id: "wallpaper-lottery",
+    title: "换背景",
+    kind: "dom",
+    width: 300,
+    height: 190,
+    element: () => els.wallpaperLottery,
+    mount: (context) => mountWallpaperLotteryContent(context?.payload || {}),
+    unmount: () => cleanupWallpaperLottery(),
+  });
+}
+
+function registerConfiguredHeadWindowApps(config) {
+  const apps = Array.isArray(config?.apps) ? config.apps : [];
+  for (const app of apps) {
+    if (!app?.id) continue;
+    // Built-in DOM hosts are always authoritative for these ids.
+    if (state.headWindowApps.has(String(app.id))) continue;
+    registerHeadWindowApp({
+      ...app,
+      source: resolveHeadWindowSource(app.source || app.url || app.src),
+    });
+  }
+}
+
+function defaultHeadWindowTtlMs() {
+  const seconds = Number(state.headWindowConfig?.ttl_sec);
+  return Math.max(1, Number.isFinite(seconds) && seconds > 0 ? seconds : 60) * 1000;
+}
+
+function clearHeadWindowTtl() {
+  clearTimeout(state.headWindowTtlTimer);
+  state.headWindowTtlTimer = null;
+}
+
+function scheduleHeadWindowTtl(ttlSeconds) {
+  clearHeadWindowTtl();
+  const seconds = Number(ttlSeconds);
+  const ms = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : defaultHeadWindowTtlMs();
+  state.headWindowTtlTimer = setTimeout(() => {
+    if (state.headWindowOpen) closeHeadWindow({ reason: "ttl" });
+  }, ms);
+}
+
+function positionHeadWindow() {
+  if (!state.headWindowOpen || !els.headWindow) return;
+  const app = state.headWindowApp || {};
+  const margin = 10;
+  const width = Math.max(180, Number(app.width) || 320);
+  const height = Math.max(120, Number(app.height) || 240);
+  const pet = els.pet.getBoundingClientRect();
+  const host = els.headWindow;
+  const hostWidth = Math.min(width, Math.max(160, window.innerWidth - margin * 2));
+  host.style.width = `${Math.round(hostWidth)}px`;
+  const actualWidth = host.offsetWidth || hostWidth;
+  const actualHeight = host.offsetHeight || height;
+  let left = pet.left + pet.width / 2 - actualWidth / 2;
+  let top = pet.top - actualHeight - 12;
+  if (top < margin) {
+    top = pet.bottom + 12;
+  }
+  left = clamp(left, margin, Math.max(margin, window.innerWidth - actualWidth - margin));
+  top = clamp(top, margin, Math.max(margin, window.innerHeight - actualHeight - margin));
+  host.style.left = `${Math.round(left)}px`;
+  host.style.top = `${Math.round(top)}px`;
+}
+
+function headWindowClosedExternal() {
+  if (!els.headWindowExternal) return;
+  els.headWindowExternal.hidden = true;
+  els.headWindowExternal.href = "#";
+}
+
+function mountIframeWindow(app) {
+  const source = resolveHeadWindowSource(app.source || app.url || app.src);
+  if (!source) return false;
+  const frame = document.createElement("iframe");
+  frame.className = "head-window-frame";
+  frame.src = source;
+  frame.allow = headWindowIframeAllow(app);
+  frame.loading = "eager";
+  frame.referrerPolicy = "no-referrer-when-downgrade";
+  frame.addEventListener("load", () => {
+    if (state.headWindowOpen) positionHeadWindow();
+  });
+  els.headWindowBody.appendChild(frame);
+  if (els.headWindowExternal) {
+    els.headWindowExternal.href = source;
+    els.headWindowExternal.hidden = false;
+  }
+  return true;
+}
+
+function mountMediaWindow(app) {
+  const source = resolveHeadWindowSource(app.source || app.url || app.src);
+  if (!source) return false;
+  const mediaType =
+    app.media_type === "video" || /\.(mp4|webm|ogv|mov|m4v)(\?|#|$)/i.test(source)
+      ? "video"
+      : "audio";
+  const media = document.createElement(mediaType);
+  media.className = "head-window-media";
+  media.src = source;
+  media.controls = true;
+  media.preload = "metadata";
+  media.playsInline = true;
+  if (mediaType === "video") media.muted = Boolean(app.muted);
+  media.autoplay = app.autoplay !== false;
+  const fallback = document.createElement("a");
+  fallback.className = "head-window-media-fallback";
+  fallback.href = source;
+  fallback.target = "_blank";
+  fallback.rel = "noopener noreferrer";
+  fallback.textContent = "自动播放被浏览器拦截了，点这里打开/播放";
+  fallback.hidden = true;
+  media.addEventListener("error", () => {
+    fallback.hidden = false;
+  });
+  els.headWindowBody.appendChild(media);
+  els.headWindowBody.appendChild(fallback);
+  state.headWindowMedia = media;
+  if (els.headWindowExternal) {
+    els.headWindowExternal.href = source;
+    els.headWindowExternal.hidden = false;
+  }
+  if (app.autoplay !== false) {
+    const tryPlay = async (muted) => {
+      media.muted = Boolean(muted) || Boolean(app.muted);
+      try {
+        await media.play();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    void tryPlay(Boolean(app.muted)).then(async (played) => {
+      if (played) return;
+      if (!app.muted && mediaType === "video" && (await tryPlay(true))) return;
+      fallback.hidden = false;
+    });
+  }
+  return true;
+}
+
+async function openHeadWindow({ app_id, title, payload = {}, ttl_sec } = {}) {
+  const app = state.headWindowApps.get(String(app_id || ""));
+  if (!app || app.enabled === false) {
+    showToast("没有找到这个头顶窗口", "error", 3600);
+    return false;
+  }
+  if (state.headWindowOpen) {
+    closeHeadWindow({ restoreIdle: false });
+  }
+  const commandToken = ++state.headWindowToken;
+  state.headWindowOpen = true;
+  state.headWindowCommand = {
+    app_id: app.id,
+    title: String(title || app.title || app.id),
+    payload: payload && typeof payload === "object" ? payload : {},
+    ttl_sec,
+  };
+  state.headWindowApp = app;
+  state.headWindowPaused = false;
+  els.headWindow.hidden = false;
+  els.headWindowTitle.textContent = state.headWindowCommand.title;
+  headWindowClosedExternal();
+  els.headWindowBody.replaceChildren();
+  els.headWindowBody.className = `head-window-body is-${app.kind}`;
+  els.headWindowBody.style.height = "";
+  if (app.kind !== "dom") {
+    const height = Math.max(120, Number(app.height) || 220);
+    const maxBodyHeight = Math.max(100, window.innerHeight - 64);
+    els.headWindowBody.style.height = `${Math.min(height, maxBodyHeight)}px`;
+  }
+  if (app.kind === "dom") {
+    const element = typeof app.element === "function" ? app.element() : app.element;
+    if (!element) {
+      closeHeadWindow({ restoreIdle: false });
+      return false;
+    }
+    els.headWindowBody.appendChild(element);
+  }
+  positionHeadWindow();
+  let mounted = false;
+  try {
+    if (app.kind === "dom") {
+      mounted = Boolean(await app.mount({ payload: state.headWindowCommand.payload }));
+    } else if (app.kind === "iframe") {
+      mounted = mountIframeWindow(app);
+    } else if (app.kind === "media") {
+      mounted = mountMediaWindow(app);
+    } else {
+      mounted = false;
+    }
+  } catch (error) {
+    console.warn("head window mount failed", error);
+    mounted = false;
+  }
+  if (commandToken !== state.headWindowToken || !state.headWindowOpen) return false;
+  if (!mounted) {
+    closeHeadWindow({ restoreIdle: false });
+    return false;
+  }
+  requestAnimationFrame(positionHeadWindow);
+  scheduleHeadWindowTtl(ttl_sec);
+  return true;
+}
+
+function closeHeadWindow({ restoreIdle = true, reason = "" } = {}) {
+  if (!state.headWindowOpen && !state.headWindowApp) {
+    clearHeadWindowTtl();
+    return;
+  }
+  const app = state.headWindowApp;
+  state.headWindowToken += 1;
+  clearHeadWindowTtl();
+  if (app?.unmount) {
+    try {
+      app.unmount({ restoreIdle, reason });
+    } catch (error) {
+      console.warn("head window unmount failed", error);
+    }
+  }
+  if (app?.kind === "dom") {
+    const element = typeof app.element === "function" ? app.element() : app.element;
+    if (element) {
+      element.hidden = true;
+      if (els.stage && element.parentElement !== els.stage) {
+        els.stage.appendChild(element);
+      }
+    }
+  }
+  if (state.headWindowMedia) {
+    try {
+      state.headWindowMedia.pause();
+      state.headWindowMedia.removeAttribute("src");
+      state.headWindowMedia.load();
+    } catch {
+      /* ignore */
+    }
+    state.headWindowMedia = null;
+  }
+  state.headWindowOpen = false;
+  state.headWindowPaused = false;
+  state.headWindowApp = null;
+  state.headWindowCommand = null;
+  els.headWindow.hidden = true;
+  els.headWindowBody.replaceChildren();
+  els.headWindowBody.className = "head-window-body";
+  els.headWindowBody.style.height = "";
+  els.headWindowTitle.textContent = "";
+  headWindowClosedExternal();
+  if (
+    restoreIdle &&
+    renderer &&
+    renderer.mode === "thinking" &&
+    !state.nightActive &&
+    !state.sleeping
+  ) {
+    renderer.playIdle();
+  }
+  if (state.wallpaperChanging && app?.id === "wallpaper-lottery") {
+    state.wallpaperChanging = false;
+  }
+}
+
+function handleLatestWindow(data) {
+  if (!data || data.id === undefined || data.id === null) return false;
+  const id = String(data.id);
+  if (id === state.seenWindowId) return false;
+  state.seenWindowId = id;
+  const created = Number(data.created_at || 0);
+  const ttl = Number(data.ttl_sec || state.headWindowConfig?.ttl_sec || 60);
+  if (created && ttl > 0 && Date.now() / 1000 > created + ttl) return false;
+  if (!isPetReady()) return false;
+  void openHeadWindow({
+    app_id: data.app_id,
+    title: data.title,
+    payload: data.payload || {},
+    ttl_sec: data.ttl_sec,
+  }).then((opened) => {
+    if (!opened && data.app_id === "wallpaper-lottery") {
+      state.wallpaperChanging = false;
+    }
+  });
+  return true;
+}
+
+function isPetReady() {
+  if (!renderer || !renderer.initialized) return false;
+  if (document.visibilityState !== "visible") return false;
+  if (!els.boot.hidden) return false;
+  if (state.nightActive || state.sleeping) return false;
+  if (renderer.mode !== "idle") return false;
+  if (state.isPointerDown || physics.active) return false;
+  if (state.sending || state.whispering || state.localBusy || state.busy) return false;
+  if (state.scheduleViewerOpen) return false;
+  if (state.headWindowOpen) return false;
+  if (state.wallpaperChanging) return false;
+  return true;
 }
 
 /* -------------------------------------------------------------------------
@@ -2505,12 +2890,21 @@ function openWallpaperLottery(items, { pending = false, refreshStatic = false } 
   return token;
 }
 
-function closeWallpaperLottery() {
+function cleanupWallpaperLottery() {
   state.wallpaperLotteryToken += 1;
   if (!els.wallpaperLottery) return;
   els.wallpaperLottery.hidden = true;
   els.wallpaperLottery.classList.remove("is-pending", "is-thinking", "is-resolved");
   els.wallpaperLotteryGrid.replaceChildren();
+  if (state.wallpaperChanging) state.wallpaperChanging = false;
+}
+
+function closeWallpaperLottery() {
+  if (state.headWindowOpen && state.headWindowApp?.id === "wallpaper-lottery") {
+    closeHeadWindow({ restoreIdle: true });
+    return;
+  }
+  cleanupWallpaperLottery();
 }
 
 async function runWallpaperLottery(items, selected, token) {
@@ -2557,54 +2951,43 @@ function celebrateWallpaperChange() {
   return renderer.playAction(name, { source: "wallpaper" });
 }
 
-async function triggerWallpaperChange({ refreshStatic = false, debug = false } = {}) {
-  if (!state.wallpaper?.enabled) {
-    showToast("壁纸功能没有开启", "error", 4200);
+async function mountWallpaperLotteryContent(payload = {}) {
+  const items = Array.isArray(payload.items)
+    ? payload.items
+    : Array.isArray(state.wallpaper?.items)
+      ? state.wallpaper.items
+      : [];
+  const selected = payload.selected || payload.current;
+  if (!items.length || !selected) {
+    cleanupWallpaperLottery();
     return false;
-  }
-  if (state.wallpaperChanging) {
-    if (debug) showToast("上一张壁纸还在抽，稍等一下", "info", 3000);
-    return false;
-  }
-  if (!renderer || renderer.mode === "drag") {
-    if (debug) showToast("桌宠现在不方便换背景", "error", 3600);
-    return false;
-  }
-  if (!debug && !canBrowseSchedule()) return false;
-  if (!debug && (state.sending || state.whispering || state.busy)) return false;
-  if (state.scheduleNotebookOpen) {
-    closeScheduleNotebook({ restoreIdle: false });
   }
   state.wallpaperChanging = true;
-  const knownItems = Array.isArray(state.wallpaper.items) ? state.wallpaper.items : [];
-  openWallpaperLottery(knownItems, { pending: true, refreshStatic });
-  const lotteryToken = state.wallpaperLotteryToken;
-  renderer.playThinking();
-  try {
-    const result = await fetchJSON("/api/wallpapers/draw", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_static: Boolean(refreshStatic) }),
-    });
-    const selected = result?.selected || result?.current;
-    if (!result?.ok || !selected) throw new Error("图库里没有可用的壁纸");
-    state.wallpaper = result;
-    await runWallpaperLottery(result.items || [], selected, lotteryToken);
+  const token = openWallpaperLottery(items, {
+    pending: true,
+    refreshStatic: Boolean(payload.refresh),
+  });
+  if (renderer && !state.nightActive && !state.sleeping) renderer.playThinking();
+  void (async () => {
+    const completed = await runWallpaperLottery(items, selected, token);
+    if (!completed) return;
+    state.wallpaper = {
+      ...(state.wallpaper || {}),
+      current: payload.current || selected,
+      items,
+    };
     const applied = await applyWallpaper(selected);
-    if (
-      renderer &&
-      !state.sending &&
-      !state.whispering &&
-      !state.busy &&
-      (renderer.mode === "thinking" || renderer.mode === "idle")
-    ) {
-      renderer.playIdle();
-    }
-    if (result.refresh && result.refresh.ok === false) {
+    if (payload.refresh && payload.refresh.ok === false) {
       showToast("静态壁纸刷新失败，先用现有图库抽", "error", 5000);
     }
     await sleep(900);
-    if (lotteryToken === state.wallpaperLotteryToken) closeWallpaperLottery();
+    if (token === state.wallpaperLotteryToken) {
+      if (state.headWindowApp?.id === "wallpaper-lottery") {
+        closeHeadWindow({ restoreIdle: false });
+      } else {
+        cleanupWallpaperLottery();
+      }
+    }
     if (applied) celebrateWallpaperChange();
     if (
       renderer &&
@@ -2615,69 +2998,8 @@ async function triggerWallpaperChange({ refreshStatic = false, debug = false } =
     ) {
       renderer.playIdle();
     }
-    return applied;
-  } catch (error) {
-    if (lotteryToken === state.wallpaperLotteryToken) closeWallpaperLottery();
-    if (
-      renderer &&
-      !state.sending &&
-      !state.whispering &&
-      !state.busy &&
-      (renderer.mode === "thinking" || renderer.mode === "idle")
-    ) {
-      renderer.playIdle();
-    }
-    showToast(`换背景失败：${error.message || error}`, "error", 5000);
-    return false;
-  } finally {
-    state.wallpaperChanging = false;
-  }
-}
-
-function scheduleRandomAction(delayMs) {
-  clearTimeout(state.randomActionTimer);
-  state.randomActionTimer = null;
-  if (state.nightActive) return;
-  if (!state.randomActionEnabled || !state.initial.categories.length) return;
-  if (document.hidden) return;
-  const min = Math.max(3, state.randomActionMin);
-  const max = Math.max(min, state.randomActionMax);
-  const wait = delayMs ?? randInt(min, max) * 1000;
-  state.randomActionTimer = setTimeout(() => {
-    if (
-      !state.nightActive &&
-      !document.hidden &&
-      renderer &&
-      renderer.mode === "idle" &&
-      !physics.active &&
-      !state.scheduleViewerOpen &&
-      !state.wallpaperChanging
-    ) {
-      if (!state.sending && !state.whispering && !state.busy) {
-        const browseChance = clamp(state.scheduleBrowseChance, 0, 1);
-        const wallpaperChance = state.wallpaper?.enabled
-          ? clamp(state.wallpaperChangeChance, 0, 1)
-          : 0;
-        const roll = Math.random();
-        if (roll < browseChance) {
-          void openScheduleNotebook().then((opened) => {
-            if (!opened && canBrowseSchedule()) {
-              triggerRandomAction({ silent: true });
-            }
-          });
-        } else if (roll < browseChance + wallpaperChance) {
-          void triggerWallpaperChange().then((changed) => {
-            if (!changed && canBrowseSchedule()) {
-              triggerRandomAction({ silent: true });
-            }
-          });
-        } else {
-          triggerRandomAction({ silent: true });
-        }
-      }
-    }
-    scheduleRandomAction();
-  }, wait);
+  })();
+  return true;
 }
 
 /* -------------------------------------------------------------------------
@@ -3422,8 +3744,10 @@ async function clearChat() {
  * Polling
  * ---------------------------------------------------------------------- */
 async function pollState() {
+  const visible = document.visibilityState === "visible";
+  const ready = visible && isPetReady();
   const data = await fetchJSON(
-    `/api/state?client_id=${encodeURIComponent(CLIENT_ID)}`
+    `/api/state?client_id=${encodeURIComponent(CLIENT_ID)}&visible=${visible ? 1 : 0}&ready=${ready ? 1 : 0}`
   );
   if (state.offline) {
     state.offline = false;
@@ -3434,12 +3758,16 @@ async function pollState() {
   state.nextWhisperSec =
     typeof data.next_whisper_sec === "number" ? data.next_whisper_sec : null;
   if (data.night) applyNightState(data.night);
+  handleLatestWindow(data.latest_window);
   const remoteWallpaper = data.wallpaper?.current;
+  const lotteryOpen =
+    state.headWindowOpen && state.headWindowApp?.id === "wallpaper-lottery";
   if (
     remoteWallpaper?.id &&
     remoteWallpaper.id !== state.wallpaper?.current?.id &&
     remoteWallpaper.id !== state.wallpaperCurrentId &&
-    !state.wallpaperChanging
+    !state.wallpaperChanging &&
+    !lotteryOpen
   ) {
     if (state.wallpaper) state.wallpaper.current = remoteWallpaper;
     void applyWallpaper(remoteWallpaper);
@@ -3581,16 +3909,39 @@ function setupUI() {
   els.debugClose.addEventListener("click", closeDebugViewer);
   els.debugBrowseSchedule.addEventListener("click", () => {
     closeDebugViewer();
-    scheduleDebugAction("schedule_browse");
+    void requestDebugEvent("browse");
   });
   els.debugRandomAction.addEventListener("click", () => {
     closeDebugViewer();
-    scheduleDebugAction("random_action");
+    void requestDebugEvent("random_action");
+  });
+  els.debugMusic.addEventListener("click", () => {
+    closeDebugViewer();
+    if (state.headWindowOpen) closeHeadWindow({ restoreIdle: false, reason: "debug" });
+    void requestDebugEvent("music");
+  });
+  els.debugVideo.addEventListener("click", () => {
+    closeDebugViewer();
+    if (state.headWindowOpen) closeHeadWindow({ restoreIdle: false, reason: "debug" });
+    void requestDebugEvent("video");
   });
   els.debugWallpaper.addEventListener("click", () => {
     const refreshStatic = Boolean(els.debugRefreshWallpaper?.checked);
     closeDebugViewer();
-    scheduleDebugAction("wallpaper", { refreshStatic });
+    void requestDebugEvent("wallpaper", { refreshStatic });
+  });
+  els.debugOpenWindow.addEventListener("click", () => {
+    const appId = els.debugWindowApp?.value;
+    closeDebugViewer();
+    if (state.headWindowOpen) closeHeadWindow({ restoreIdle: false, reason: "debug" });
+    void requestDebugEvent("window", { appId });
+  });
+  els.debugRefreshStatic.addEventListener("click", () => {
+    closeDebugViewer();
+    void requestDebugEvent("refresh_static");
+  });
+  els.headWindowClose.addEventListener("click", () => {
+    closeHeadWindow({ restoreIdle: true, reason: "button" });
   });
   els.scheduleViewerTabs.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-offset]");
@@ -3628,12 +3979,12 @@ function setupUI() {
   });
   els.memeViewerClose.addEventListener("click", closeMemeViewer);
   window.addEventListener("resize", () => {
+    if (state.headWindowOpen) positionHeadWindow();
     if (!els.wallpaperLottery.hidden) positionWallpaperLottery();
   });
   window.addEventListener("pagehide", () => {
     cancelMicRecording(true);
-    clearTimeout(state.debugActionTimer);
-    state.debugActionTimer = null;
+    closeHeadWindow({ restoreIdle: false, reason: "pagehide" });
     closeWallpaperLottery();
   });
   document.addEventListener("keydown", (event) => {
@@ -3646,6 +3997,8 @@ function setupUI() {
       closeScheduleViewer();
     } else if (state.chatOpen) {
       closeChat();
+    } else if (state.headWindowOpen) {
+      closeHeadWindow({ restoreIdle: true, reason: "escape" });
     } else if (state.scheduleNotebookOpen) {
       closeScheduleNotebook();
     }
@@ -3655,14 +4008,11 @@ function setupUI() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       cancelMicRecording(true);
-      clearTimeout(state.randomActionTimer);
-      state.randomActionTimer = null;
-      if (state.scheduleNotebookOpen) closeScheduleNotebook();
-      if (!els.wallpaperLottery.hidden) closeWallpaperLottery();
+      closeHeadWindow({ restoreIdle: false, reason: "hidden" });
+      closeWallpaperLottery();
     } else {
       renderer?.resumeVideo();
       schedulePoll(150);
-      scheduleRandomAction(randInt(5, 10) * 1000);
     }
   });
 }
@@ -3677,6 +4027,8 @@ async function init() {
   try {
     const { boot, anim, memes } = await loadInitialData();
     applyBootstrap(boot, anim, memes);
+    registerHeadWindowBuiltins();
+    registerConfiguredHeadWindowApps(state.headWindowConfig);
     renderer = new PetRenderer();
     void applyWallpaper(state.wallpaper?.current);
     setupUI();
@@ -3695,7 +4047,6 @@ async function init() {
     } else if (state.asrEnabled && !state.asrAvailable) {
       showToast("语音识别模型没装好，先用文字聊；检查 models/sensevoice", "error", 6000);
     }
-    scheduleRandomAction();
     schedulePoll(250);
   } catch (error) {
     console.error(error);

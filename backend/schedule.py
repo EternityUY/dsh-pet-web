@@ -12,13 +12,21 @@ import json
 import logging
 import random
 import time
+from collections import deque
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
 from . import animations, prompts
+from .actions import (
+    GREETING_EVENT_TYPES,
+    RANDOM_ACTIONS,
+    ActionExecutor,
+    is_slow_action,
+)
 from .config import (
     Config,
+    HeadWindowAppConfig,
     current_night_window,
     night_window,
     parse_hhmm,
@@ -35,21 +43,6 @@ from .sentences import (
 )
 
 log = logging.getLogger("petweb.schedule")
-
-NIGHT_ACTIONS = (
-    "night.enter",
-    "night.exit",
-    "mute.start",
-    "mute.end",
-    "greeting.goodnight",
-    "greeting.goodmorning",
-)
-RANDOM_ACTIONS = ("random.action", "random.meme", "random.whisper", "weather.show")
-GREETING_EVENT_TYPES = {
-    "greeting.goodnight": "goodnight",
-    "greeting.goodmorning": "goodmorning",
-}
-
 
 def _iso_minute(value: datetime) -> str:
     return value.strftime("%Y-%m-%dT%H:%M")
@@ -68,6 +61,37 @@ def _json_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+ORIGINS = {"schedule", "ambient", "debug", "model", "user"}
+BUILTIN_WINDOW_APPS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "schedule-notebook",
+        "title": "翻看日程本",
+        "kind": "dom",
+        "source": None,
+        "width": 340,
+        "height": 240,
+        "weight": 0.0,
+        "enabled": True,
+        "autoplay": False,
+        "muted": False,
+        "allow": None,
+    },
+    {
+        "id": "wallpaper-lottery",
+        "title": "换背景",
+        "kind": "dom",
+        "source": None,
+        "width": 300,
+        "height": 180,
+        "weight": 0.0,
+        "enabled": True,
+        "autoplay": False,
+        "muted": False,
+        "allow": None,
+    },
+)
+
+
 class ScheduleEngine:
     """One planner + one dispatcher for the single-process application."""
 
@@ -84,6 +108,9 @@ class ScheduleEngine:
         on_animation: Callable[[str, str, str], None],
         now_func: Callable[[], datetime] | None = None,
         wallpaper: WallpaperService | None = None,
+        has_ready_client: Callable[[], bool] | None = None,
+        has_visible_client: Callable[[], bool] | None = None,
+        on_window: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.config = config
         self.db = db
@@ -91,8 +118,11 @@ class ScheduleEngine:
         self.sentences = sentences
         self.llm = llm
         self.has_active_client = has_active_client
+        self.has_ready_client = has_ready_client or has_active_client
+        self.has_visible_client = has_visible_client or self.has_ready_client
         self.on_message = on_message
         self.on_animation = on_animation
+        self.on_window = on_window
         self.wallpaper = wallpaper
         self._now = now_func or datetime.now
 
@@ -100,6 +130,8 @@ class ScheduleEngine:
         self.muted = False
         self.sleeping = False
         self.latest_animation: dict[str, Any] | None = None
+        self.latest_window: dict[str, Any] | None = None
+        self.actions = ActionExecutor(self)
 
         self._task: asyncio.Task[None] | None = None
         self._stopping = False
@@ -107,6 +139,15 @@ class ScheduleEngine:
         self._in_flight: set[int] = set()
         self._slow_tasks: set[asyncio.Task[None]] = set()
         self._llm_sem = asyncio.Semaphore(1)
+        self._debug_requests: deque[float] = deque()
+        self._ambient_started_at = self._now().timestamp()
+        self._ambient_anchor = self._ambient_started_at
+        self._ambient_last_terminal_id: int | None = None
+        self._next_ambient_at: float | None = None
+        self._window_gap_until = 0.0
+        self.next_whisper_at = (
+            self._now().timestamp() + self.config.pet.whisper_interval_sec
+        )
 
     # ------------------------------------------------------------------
     # lifecycle / public state
@@ -116,6 +157,10 @@ class ScheduleEngine:
         now = self._now()
         self.ensure_occurrences(now)
         self.reconcile_state(now)
+        terminal = self.db.latest_terminal_occurrence(origin="ambient")
+        if terminal is not None:
+            self._ambient_last_terminal_id = int(terminal["id"])
+            self._ambient_anchor = float(terminal.get("updated_at") or 0.0)
         if self._task is None:
             self._task = asyncio.create_task(self._run_loop(), name="pet-web-schedule")
 
@@ -146,20 +191,30 @@ class ScheduleEngine:
         }
 
     def schedule_snapshot(
-        self, start_date: date, end_date: date
+        self,
+        start_date: date,
+        end_date: date,
+        *,
+        include_ambient: bool = False,
     ) -> dict[str, Any]:
         """Return read-only schedule events grouped by local date.
 
         The same data feeds both the human schedule viewer and the pet's
-        idle notebook.  All occurrence types are included, including internal
-        night/mute/maintenance events.
+        idle notebook.  Ambient random events are hidden by default so the
+        ledger never turns into a random-action flood; pass
+        ``include_ambient=True`` to inspect them.
         """
 
         start_ts = datetime.combine(start_date, datetime.min.time()).timestamp()
         end_ts = datetime.combine(
             end_date + timedelta(days=1), datetime.min.time()
         ).timestamp()
-        occurrences = self.db.occurrences_between(start_ts, end_ts, limit=500)
+        occurrences = self.db.occurrences_between(
+            start_ts,
+            end_ts,
+            limit=5000,
+            exclude_origin=None if include_ambient else "ambient",
+        )
         grouped: dict[str, list[dict[str, Any]]] = {
             (start_date + timedelta(days=offset)).isoformat(): []
             for offset in range((end_date - start_date).days + 1)
@@ -179,6 +234,7 @@ class ScheduleEngine:
                     "id": item.get("id"),
                     "definition_id": item.get("definition_id"),
                     "occurrence_key": item.get("occurrence_key"),
+                    "origin": item.get("origin") or "schedule",
                     "date": day_key,
                     "time": local[11:16],
                     "scheduled_at": local,
@@ -205,6 +261,7 @@ class ScheduleEngine:
             "start": start_date.isoformat(),
             "end": end_date.isoformat(),
             "today": self.now().date().isoformat(),
+            "include_ambient": bool(include_ambient),
             "days": days,
         }
 
@@ -249,6 +306,489 @@ class ScheduleEngine:
                 detail=f"wallpaper refresh queued for {scheduled.isoformat()} ({reason})",
             )
         return occurrence
+
+    # ------------------------------------------------------------------
+    # unified event entry
+    # ------------------------------------------------------------------
+    def request_event(
+        self,
+        *,
+        definition_id: str,
+        origin: str = "schedule",
+        scheduled_at: datetime | None = None,
+        occurrence_key: str | None = None,
+        prepared_text: str | None = None,
+        prepared_meme: str | None = None,
+        prepared_payload: dict[str, Any] | None = None,
+        status: str = "ready",
+        actor: str = "system",
+        detail: str | None = None,
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """Create one occurrence through the single write path.
+
+        Callers pass a definition id, never an action implementation.  The
+        origin is written by the server (debug/ambient/planner), and ambient
+        inserts are protected by the database partial unique index.
+        """
+
+        if origin not in ORIGINS:
+            raise ValueError(f"invalid event origin: {origin}")
+        definition = self.db.get_definition(str(definition_id))
+        if definition is None:
+            return None, False
+        now = self._now()
+        target = scheduled_at or now
+        key = occurrence_key or (
+            f"{definition_id}:{origin}:{now.strftime('%Y%m%dT%H%M%S')}:{time.time_ns()}"
+        )
+        occurrence, created = self.db.insert_occurrence(
+            definition_id=str(definition_id),
+            occurrence_key=key,
+            origin=origin,
+            scheduled_at=target.timestamp(),
+            scheduled_local=target.isoformat(),
+            status=status,
+            prepared_text=prepared_text,
+            prepared_meme=prepared_meme,
+            prepared_payload=prepared_payload,
+        )
+        if occurrence is not None and created:
+            self.db.log_event(
+                "edit",
+                occurrence_id=occurrence["id"],
+                definition_id=str(definition_id),
+                actor=actor,
+                detail=detail
+                or f"event requested ({origin}) for {target.isoformat()}",
+            )
+        return occurrence, created
+
+    def _configured_media_paths(self) -> set[Path]:
+        paths: set[Path] = set()
+        for app in self.config.headwindow.apps:
+            source = str(app.source or "").strip()
+            if not source or source.startswith(("http://", "https://", "//", "data:", "blob:")):
+                continue
+            path = Path(source)
+            if not path.is_absolute():
+                if self.config.root is None:
+                    continue
+                path = self.config.root / source
+            try:
+                paths.add(path.resolve())
+            except OSError:
+                continue
+        return paths
+
+    @staticmethod
+    def _local_media_type(path: Path) -> str:
+        suffix = path.suffix.lower()
+        if suffix in (".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac"):
+            return "audio"
+        if suffix in (".mp4", ".webm", ".ogv", ".mov", ".m4v"):
+            return "video"
+        return ""
+
+    def _effective_window_apps(self) -> list[HeadWindowAppConfig]:
+        """Configured Apps plus media files auto-discovered in content/media."""
+
+        apps = list(self.config.headwindow.apps)
+        if not self.config.headwindow.auto_media:
+            return apps
+        if self.config.root is None:
+            return apps
+        media_dir = (self.config.root / "content" / "media").resolve()
+        if not media_dir.is_dir():
+            return apps
+        explicit_paths = self._configured_media_paths()
+        seen_ids = {app.id for app in apps}
+        discovered: list[HeadWindowAppConfig] = []
+        for path in sorted(
+            media_dir.rglob("*"),
+            key=lambda item: item.as_posix().lower(),
+        ):
+            if not path.is_file() or path.name.startswith("."):
+                continue
+            media_type = self._local_media_type(path)
+            if not media_type:
+                continue
+            try:
+                if path.stat().st_size <= 0:
+                    continue
+                resolved = path.resolve()
+                relative = path.relative_to(self.config.root).as_posix()
+                media_relative = path.relative_to(media_dir).as_posix()
+            except (OSError, ValueError):
+                continue
+            if resolved in explicit_paths:
+                continue
+            app_id = f"local-media:{media_relative}"
+            if app_id in seen_ids:
+                continue
+            try:
+                app = HeadWindowAppConfig(
+                    id=app_id,
+                    title=(
+                        ("本地音乐 · " if media_type == "audio" else "本地视频 · ")
+                        + path.stem
+                    ),
+                    kind="music" if media_type == "audio" else "video",
+                    source=relative,
+                    width=300 if media_type == "audio" else 400,
+                    height=120 if media_type == "audio" else 250,
+                    weight=1.0,
+                    enabled=True,
+                )
+            except Exception as exc:  # invalid filename / model edge case
+                log.warning("跳过自动发现的媒体文件 %s: %s", path, exc)
+                continue
+            seen_ids.add(app_id)
+            discovered.append(app)
+        return apps + discovered
+
+    def window_apps(self) -> list[dict[str, Any]]:
+        """All head-window apps, including the built-in DOM apps."""
+
+        apps = [dict(app) for app in BUILTIN_WINDOW_APPS]
+        seen = {str(app["id"]) for app in apps}
+        for app in self._effective_window_apps():
+            if app.id in seen:
+                continue
+            seen.add(app.id)
+            apps.append(app.public(self.config.root))
+        return apps
+
+    def _pick_configured_window_app(self, media_type: str | None = None) -> Any:
+        """Pick one enabled custom head-window App by configured weight."""
+
+        wanted = str(media_type or "").strip().lower() or None
+        candidates = []
+        for app in self._effective_window_apps():
+            if not app.enabled or app.kind == "dom" or float(app.weight or 0.0) <= 0:
+                continue
+            if wanted and self._window_app_media_type(app) != wanted:
+                continue
+            candidates.append(app)
+        if not candidates:
+            return None
+        total = sum(float(app.weight) for app in candidates)
+        roll = random.random() * total
+        cursor = 0.0
+        for app in candidates:
+            cursor += float(app.weight)
+            if roll < cursor:
+                return app
+        return candidates[-1]
+
+    @staticmethod
+    def _window_app_media_type(app: Any) -> str:
+        if getattr(app, "kind", None) != "media":
+            return ""
+        media = str(getattr(app, "media_type", None) or "").strip().lower()
+        if media in ("audio", "video"):
+            return media
+        source = str(getattr(app, "source", None) or "").split("?")[0].split("#")[0].lower()
+        if source.endswith((".mp4", ".webm", ".ogv", ".mov", ".m4v")):
+            return "video"
+        return "audio"
+
+    def resolve_window_app(self, app_id: str) -> dict[str, Any] | None:
+        if not self.config.headwindow.enabled:
+            return None
+        target = str(app_id or "").strip()
+        if not target:
+            return None
+        for app in self.window_apps():
+            if str(app.get("id")) == target:
+                if not app.get("enabled", True):
+                    return None
+                return app
+        return None
+
+    def headwindow_payload(self) -> dict[str, Any]:
+        return {
+            "enabled": bool(self.config.headwindow.enabled),
+            "ttl_sec": int(self.config.headwindow.ttl_sec),
+            "apps": self.window_apps() if self.config.headwindow.enabled else [],
+        }
+
+    def publish_window(
+        self,
+        *,
+        app_id: str,
+        title: str,
+        payload: dict[str, Any] | None,
+        ttl_sec: int | None = None,
+    ) -> dict[str, Any]:
+        now = self._now()
+        window = {
+            "id": f"window-{time.time_ns()}",
+            "app_id": str(app_id),
+            "title": str(title or app_id),
+            "payload": dict(payload or {}),
+            "created_at": now.timestamp(),
+            "ttl_sec": int(ttl_sec or self.config.headwindow.ttl_sec),
+        }
+        self.latest_window = window
+        if self.on_window is not None:
+            try:
+                self.on_window(window)
+            except Exception:
+                log.exception("on_window callback failed")
+        return window
+
+    def request_debug_event(
+        self,
+        *,
+        kind: str,
+        app_id: str | None = None,
+        delay_sec: float = 5.0,
+        refresh_static: bool = False,
+    ) -> dict[str, Any]:
+        debug = self.config.debug
+        if not debug.enabled:
+            return {"ok": False, "error": "debug_disabled"}
+        kind = str(kind or "").strip()
+        delay = max(0.0, min(30.0, float(delay_sec or 0.0)))
+        now = self._now()
+        now_ts = now.timestamp()
+        # A tiny in-memory limiter is enough for a self-hosted pet; it only
+        # protects accidental click storms, not a multi-user deployment.
+        while self._debug_requests and now_ts - self._debug_requests[0] > 60.0:
+            self._debug_requests.popleft()
+        if (
+            debug.max_requests_per_minute > 0
+            and len(self._debug_requests) >= debug.max_requests_per_minute
+        ):
+            return {"ok": False, "error": "rate_limited"}
+        if (
+            debug.max_pending > 0
+            and self.db.count_pending_occurrences(origin="debug")
+            >= debug.max_pending
+        ):
+            return {"ok": False, "error": "too_many_pending"}
+        if kind in ("browse", "window", "music", "video") and not self.config.headwindow.enabled:
+            return {"ok": False, "error": "headwindow_disabled"}
+        definition_id: str
+        payload: dict[str, Any]
+        if kind == "browse":
+            definition_id = "system.window_open"
+            payload = {"app_id": "schedule-notebook"}
+        elif kind == "wallpaper":
+            definition_id = "system.wallpaper_draw"
+            payload = {"refresh_static": bool(refresh_static)}
+        elif kind == "random_action":
+            definition_id = "system.ambient_action"
+            payload = {}
+        elif kind == "window":
+            if app_id:
+                app = self.resolve_window_app(str(app_id))
+                if app is None:
+                    return {"ok": False, "error": "unknown_app"}
+                selected_app_id = str(app_id)
+            else:
+                picked = self._pick_configured_window_app()
+                if picked is None:
+                    return {"ok": False, "error": "no_window_app"}
+                selected_app_id = picked.id
+            definition_id = "system.window_open"
+            payload = {"app_id": selected_app_id}
+        elif kind in ("music", "video"):
+            picked = self._pick_configured_window_app(
+                media_type="audio" if kind == "music" else "video"
+            )
+            if picked is None:
+                return {"ok": False, "error": f"no_{kind}_app"}
+            definition_id = "system.window_open"
+            payload = {"app_id": picked.id}
+        elif kind == "refresh_static":
+            definition_id = "system.wallpaper_refresh_static"
+            payload = {}
+        else:
+            return {"ok": False, "error": "unknown_kind"}
+        definition = self.db.get_definition(definition_id)
+        if definition is None or not definition.get("enabled"):
+            return {"ok": False, "error": "definition_disabled"}
+        scheduled = now + timedelta(seconds=delay)
+        occurrence, created = self.request_event(
+            definition_id=definition_id,
+            origin="debug",
+            scheduled_at=scheduled,
+            occurrence_key=f"debug:{kind}:{time.time_ns()}",
+            prepared_payload=payload,
+            actor="user",
+            detail=f"debug {kind} requested",
+        )
+        if occurrence is None or not created:
+            return {"ok": False, "error": "not_created"}
+        self._debug_requests.append(now_ts)
+        return {
+            "ok": True,
+            "occurrence": {
+                "id": occurrence["id"],
+                "definition_id": occurrence["definition_id"],
+                "action": occurrence.get("action"),
+                "origin": occurrence.get("origin"),
+                "scheduled_at": occurrence.get("scheduled_local"),
+                "status": occurrence.get("status"),
+            },
+        }
+
+    # ------------------------------------------------------------------
+    # ambient chain (one pending occurrence, generated by the same loop)
+    # ------------------------------------------------------------------
+    @property
+    def legacy_whisper_enabled(self) -> bool:
+        schedule = self.config.schedule
+        return bool(
+            self.config.pet.whisper_enabled
+            and not (
+                schedule.random_events_enabled
+                and schedule.random_whisper_count > 0
+            )
+        )
+
+    def _ambient_choice(self, now: datetime) -> tuple[str, str, dict[str, Any]] | None:
+        pet = self.config.pet
+        now_ts = now.timestamp()
+        if (
+            self.legacy_whisper_enabled
+            and self.llm.available
+            and now_ts >= self.next_whisper_at
+        ):
+            return "system.ambient_whisper", "whisper", {}
+        if not pet.random_action_enabled:
+            return None
+        weights: list[tuple[str, float]] = []
+        browse = float(pet.schedule_browse_chance or 0.0)
+        if browse > 0:
+            weights.append(("browse", browse))
+        wallpaper = (
+            float(pet.wallpaper_change_chance or 0.0)
+            if self.config.wallpaper.enabled
+            else 0.0
+        )
+        if wallpaper > 0:
+            weights.append(("wallpaper", wallpaper))
+        headwindow = (
+            float(pet.headwindow_chance or 0.0)
+            if self.config.headwindow.enabled
+            and any(
+                app.enabled and app.kind != "dom" and float(app.weight or 0.0) > 0
+                for app in self._effective_window_apps()
+            )
+            else 0.0
+        )
+        if headwindow > 0:
+            weights.append(("headwindow", headwindow))
+        total = sum(weight for _, weight in weights)
+        random_weight = max(0.0, 1.0 - total)
+        if random_weight > 0:
+            weights.append(("random_action", random_weight))
+        if not weights:
+            return None
+        roll = random.random() * sum(weight for _, weight in weights)
+        choice = weights[-1][0]
+        cursor = 0.0
+        for name, weight in weights:
+            cursor += weight
+            if roll < cursor:
+                choice = name
+                break
+        if choice == "browse":
+            return "system.window_open", "window.open", {"app_id": "schedule-notebook"}
+        if choice == "wallpaper":
+            return "system.wallpaper_draw", "wallpaper.draw", {}
+        if choice == "headwindow":
+            picked = self._pick_configured_window_app()
+            if picked is None:
+                return "system.ambient_action", "random.action", {}
+            return (
+                "system.window_open",
+                "window.open",
+                {"app_id": picked.id},
+            )
+        return "system.ambient_action", "random.action", {}
+
+    def _find_ambient_slot(self, candidate: float, guard: float) -> float:
+        pending = self.db.pending_occurrences()
+        slots = sorted(float(item["scheduled_at"]) for item in pending)
+        guard = max(0.0, float(guard))
+        for _ in range(len(slots) + 1):
+            collision = next(
+                (slot for slot in slots if abs(slot - candidate) < guard),
+                None,
+            )
+            if collision is None:
+                return candidate
+            candidate = max(candidate, collision + guard)
+        return candidate
+
+    def _maybe_schedule_ambient(self, now: datetime) -> None:
+        # The partial unique index also guarantees this, but avoid noisy inserts.
+        if self.db.pending_occurrences(origin="ambient"):
+            return
+        terminal = self.db.latest_terminal_occurrence(origin="ambient")
+        if terminal is not None and int(terminal["id"]) != self._ambient_last_terminal_id:
+            self._ambient_last_terminal_id = int(terminal["id"])
+            self._ambient_anchor = now.timestamp()
+            self._next_ambient_at = None
+        if self.night_active or self.muted:
+            return
+        if not self.has_ready_client():
+            return
+        now_ts = now.timestamp()
+        if self._next_ambient_at is None:
+            interval = random.randint(
+                int(self.config.pet.random_action_min_sec),
+                int(self.config.pet.random_action_max_sec),
+            )
+            self._next_ambient_at = self._ambient_anchor + interval
+        if now_ts < self._next_ambient_at:
+            return
+        choice = self._ambient_choice(now)
+        if choice is None:
+            return
+        definition_id, action, payload = choice
+        if action in ("window.open", "wallpaper.draw"):
+            if now_ts < self._window_gap_until:
+                # Do not let a recent window block the whole ambient chain:
+                # fall back to a non-window action while the gap is active.
+                if self.config.pet.random_action_enabled:
+                    definition_id, action, payload = (
+                        "system.ambient_action",
+                        "random.action",
+                        {},
+                    )
+                else:
+                    return
+        candidate = max(now_ts + 1.0, self._next_ambient_at or now_ts + 1.0)
+        candidate = self._find_ambient_slot(
+            candidate, float(self.config.ambient.ambient_guard_sec)
+        )
+        scheduled = datetime.fromtimestamp(candidate)
+        occurrence, created = self.request_event(
+            definition_id=definition_id,
+            origin="ambient",
+            scheduled_at=scheduled,
+            occurrence_key=f"ambient:{time.time_ns()}",
+            prepared_payload=payload,
+            actor="system",
+            detail=f"ambient chain: {action}",
+        )
+        if occurrence is None or not created:
+            return
+        if self.legacy_whisper_enabled and definition_id == "system.ambient_whisper":
+            self.next_whisper_at = candidate + self.config.pet.whisper_interval_sec
+        if action in ("window.open", "wallpaper.draw"):
+            self._window_gap_until = candidate + self.config.ambient.window_min_gap_sec
+        self._next_ambient_at = None
+
+    def _tick_ambient(self, now: datetime) -> None:
+        try:
+            self._maybe_schedule_ambient(now)
+        except Exception:
+            log.exception("ambient chain tick failed")
 
     # ------------------------------------------------------------------
     # definitions
@@ -427,6 +967,74 @@ class ScheduleEngine:
                 "protected": True,
                 "source": "system",
                 "enabled": bool(self.config.wallpaper.enabled),
+            },
+            {
+                "id": "system.wallpaper_refresh_static",
+                "title": "刷新静态壁纸",
+                "action": "wallpaper.refresh_static",
+                "recurrence": {"freq": "on_demand"},
+                "payload": {},
+                "content_mode": "static",
+                "grace_sec": 300,
+                "priority": 70,
+                "protected": True,
+                "source": "system",
+                "enabled": bool(self.config.wallpaper.enabled),
+            },
+            {
+                "id": "system.wallpaper_draw",
+                "title": "抽一张背景",
+                "action": "wallpaper.draw",
+                "recurrence": {"freq": "on_demand"},
+                "payload": {},
+                "content_mode": "static",
+                "grace_sec": 120,
+                "priority": 45,
+                "protected": True,
+                "source": "system",
+                "enabled": bool(self.config.wallpaper.enabled),
+            },
+            {
+                "id": "system.window_open",
+                "title": "打开头顶窗口",
+                "action": "window.open",
+                "recurrence": {"freq": "on_demand"},
+                "payload": {},
+                "content_mode": "static",
+                "grace_sec": 120,
+                "priority": 40,
+                "protected": True,
+                "source": "system",
+                "enabled": bool(self.config.headwindow.enabled),
+            },
+            {
+                "id": "system.ambient_action",
+                "title": "随机小动作（环境）",
+                "action": "random.action",
+                "recurrence": {"freq": "on_demand"},
+                "payload": {},
+                "content_mode": "static",
+                "grace_sec": 120,
+                "priority": 60,
+                "protected": True,
+                "source": "system",
+                "enabled": True,
+            },
+            {
+                "id": "system.ambient_whisper",
+                "title": "随机碎碎念（环境）",
+                "action": "whisper",
+                "recurrence": {"freq": "on_demand"},
+                "payload": {
+                    "prompt": prompts.WHISPER_INSTRUCTION,
+                    "fallback": "……",
+                },
+                "content_mode": "llm_at_run",
+                "grace_sec": 300,
+                "priority": 60,
+                "protected": True,
+                "source": "system",
+                "enabled": bool(self.config.pet.whisper_enabled),
             },
         ]
         for definition in definitions:
@@ -806,6 +1414,7 @@ class ScheduleEngine:
             self.db.insert_occurrence(
                 definition_id=definition["id"],
                 occurrence_key=key,
+                origin="model" if definition.get("source") == "model" else "schedule",
                 scheduled_at=scheduled_dt.timestamp(),
                 scheduled_local=scheduled_dt.isoformat(),
                 status="ready",
@@ -989,6 +1598,9 @@ class ScheduleEngine:
                         self.db.insert_occurrence(
                             definition_id=definition["id"],
                             occurrence_key=resend_key,
+                            origin="model"
+                            if definition.get("source") == "model"
+                            else "schedule",
                             scheduled_at=now_ts,
                             scheduled_local=now.isoformat(),
                             status="ready",
@@ -1211,6 +1823,7 @@ class ScheduleEngine:
         if now_ts - self._last_ensure >= interval:
             self.ensure_occurrences(now)
             self.reconcile_state(now)
+        self._tick_ambient(now)
         due = self.db.due_occurrences(now_ts, self.config.schedule.batch_cap)
         for occurrence in due:
             if occurrence["id"] in self._in_flight:
@@ -1220,6 +1833,7 @@ class ScheduleEngine:
     async def _process(self, occurrence: dict[str, Any], now: datetime) -> None:
         now_ts = now.timestamp()
         action = occurrence.get("action") or ""
+        origin = str(occurrence.get("origin") or "schedule")
         definition_payload = _json_dict(occurrence.get("definition_payload"))
         prepared_payload = _json_dict(occurrence.get("prepared_payload"))
         grace = int(occurrence.get("grace_sec", 300))
@@ -1233,45 +1847,68 @@ class ScheduleEngine:
                     detail="wallpaper refresh disabled",
                 )
                 return
-            # Wallpaper refresh is infrastructure work, not a chat bubble.  It
-            # deliberately ignores night/mute/no-client and catches up even if
-            # the server was offline past its nominal grace window.
-            self._start_wallpaper_refresh(occurrence, prepared_payload)
+            # Infrastructure work catches up even after a restart and ignores
+            # conversation-facing gates.
+            self._start_slow_event(occurrence)
             return
 
-        if action in RANDOM_ACTIONS:
-            if self.night_active:
+        if action == "wallpaper.refresh_static":
+            if self.wallpaper is None or not self.config.wallpaper.enabled:
                 self.db.mark_occurrence(
                     occurrence["id"],
                     "skipped",
-                    skip_reason="night",
-                    detail="random event paused during night",
+                    skip_reason="disabled",
+                    detail="wallpaper service disabled",
                 )
                 return
-            if not self.has_active_client():
-                self.db.mark_occurrence(
-                    occurrence["id"],
-                    "skipped",
-                    skip_reason="no_client",
-                    detail="no active page for random event",
-                )
+            self._start_slow_event(occurrence)
+            return
+
+        def skip(reason: str, detail: str) -> None:
+            self.db.mark_occurrence(
+                occurrence["id"],
+                "skipped",
+                skip_reason=reason,
+                detail=detail,
+            )
+
+        if action in RANDOM_ACTIONS or action == "whisper" and origin == "ambient":
+            if self.night_active:
+                skip("night", "ambient event paused during night")
                 return
             if self.muted:
-                self.db.mark_occurrence(
-                    occurrence["id"],
-                    "skipped",
-                    skip_reason="muted",
-                    detail="global mute for random event",
-                )
+                skip("muted", "ambient event paused during global mute")
+                return
+            if origin == "ambient":
+                if not self.has_ready_client():
+                    skip(
+                        "no_ready_client",
+                        "no visible ready page for ambient event",
+                    )
+                    return
+            elif not self.has_active_client():
+                skip("no_client", "no active page for random event")
+                return
+        elif action in ("window.open", "wallpaper.draw"):
+            if self.night_active:
+                skip("night", "window event paused during night")
+                return
+            if self.muted:
+                skip("muted", "window event paused during global mute")
+                return
+            if origin == "ambient":
+                if not self.has_ready_client():
+                    skip(
+                        "no_ready_client",
+                        "no visible ready page for ambient window",
+                    )
+                    return
+            elif not self.has_active_client():
+                skip("no_client", "no active page for window event")
                 return
         elif action in GREETING_EVENT_TYPES:
             if not self.has_active_client():
-                self.db.mark_occurrence(
-                    occurrence["id"],
-                    "skipped",
-                    skip_reason="no_client",
-                    detail="greeting skipped without an active page",
-                )
+                skip("no_client", "greeting skipped without an active page")
                 return
         elif action == "reminder":
             is_resend = bool(prepared_payload.get("resend_of"))
@@ -1285,49 +1922,37 @@ class ScheduleEngine:
             else:
                 deadline = prepared_payload.get("deadline")
                 if deadline is not None and now_ts > float(deadline):
-                    self.db.mark_occurrence(
-                        occurrence["id"],
-                        "skipped",
-                        skip_reason="late",
-                        detail="reminder resend window expired",
-                    )
+                    skip("late", "reminder resend window expired")
                     return
                 if not self.has_active_client() or self.muted:
                     return
         elif action in ("message.fixed", "whisper", "weather.show"):
             if not self.has_active_client():
-                self.db.mark_occurrence(
-                    occurrence["id"],
-                    "skipped",
-                    skip_reason="no_client",
-                    detail="no active page for message",
-                )
+                skip("no_client", "no active page for message")
                 return
 
         if action != "reminder" and now_ts > occurrence["scheduled_at"] + grace:
-            self.db.mark_occurrence(
-                occurrence["id"],
-                "skipped",
-                skip_reason="late",
-                detail="occurrence exceeded grace window",
-            )
+            skip("late", "occurrence exceeded grace window")
             return
 
         if action == "weather.show":
-            self.db.mark_occurrence(
-                occurrence["id"],
-                "skipped",
-                skip_reason="unsupported",
-                detail="weather data source is not configured",
-            )
+            skip("unsupported", "weather data source is not configured")
             return
 
-        if occurrence.get("content_mode") == "llm_at_run" and action == "whisper":
+        if is_slow_action(action, occurrence.get("content_mode")):
             self._start_slow_event(occurrence)
             return
 
         try:
-            self._execute_occurrence(occurrence, now, definition_payload, prepared_payload)
+            await self.actions.execute(
+                action,
+                occurrence,
+                now,
+                definition_payload=definition_payload,
+                prepared_payload=prepared_payload,
+            )
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             log.exception("event execution failed: %s", occurrence.get("occurrence_key"))
             self.db.mark_occurrence(
@@ -1339,7 +1964,7 @@ class ScheduleEngine:
                 detail=f"execution failed: {exc}",
             )
 
-    # ----- slow llm_at_run (independent task, concurrency 1) --------------
+    # ----- slow llm_at_run / wallpaper refresh (independent tasks) ---------
     def _start_slow_event(self, occurrence: dict[str, Any]) -> None:
         if occurrence["id"] in self._in_flight:
             return
@@ -1356,380 +1981,27 @@ class ScheduleEngine:
         task.add_done_callback(_done)
 
     async def _run_slow_event(self, occurrence: dict[str, Any]) -> None:
-        action = occurrence.get("action")
-        prepared_payload = _json_dict(occurrence.get("prepared_payload"))
-        definition_payload = _json_dict(occurrence.get("definition_payload"))
-        fallback = str(
-            definition_payload.get("fallback")
-            or prepared_payload.get("fallback")
-            or ""
-        ).strip()
-        text: str | None = None
-        meme: str | None = None
+        action = occurrence.get("action") or ""
         try:
-            async with self._llm_sem:
-                if action == "whisper":
-                    text, meme = await self._generate_whisper(occurrence)
+            await self.actions.execute(
+                action,
+                occurrence,
+                self._now(),
+                definition_payload=_json_dict(occurrence.get("definition_payload")),
+                prepared_payload=_json_dict(occurrence.get("prepared_payload")),
+            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.warning("llm_at_run event failed: %s", exc)
-            text = fallback or None
-        if text is None and fallback:
-            text = fallback
-        if not text:
-            self.db.mark_occurrence(
-                occurrence["id"],
-                "skipped",
-                skip_reason="no_content",
-                detail="llm_at_run produced no fallback",
-            )
-            return
-        if self.muted or self.night_active:
-            self.db.mark_occurrence(
-                occurrence["id"],
-                "skipped",
-                skip_reason="night" if self.night_active else "muted",
-                detail="random content suppressed by night/mute state",
-            )
-            return
-        if not self.has_active_client():
-            self.db.mark_occurrence(
-                occurrence["id"],
-                "skipped",
-                skip_reason="no_client",
-                detail="no active page when slow content was ready",
-            )
-            return
-        message = {
-            "role": "assistant",
-            "content": text,
-            "kind": "whisper",
-            "action": None,
-            "meme": meme,
-        }
-        result = self.db.complete_occurrence(
-            occurrence["id"],
-            message=message,
-            prepared_text=text,
-            prepared_meme=meme,
-            detail="llm_at_run executed",
-        )
-        if result.get("message"):
-            self.on_message(result["message"])
-
-    # ----- asynchronous wallpaper refresh (no client required) -------------
-    def _start_wallpaper_refresh(
-        self, occurrence: dict[str, Any], prepared_payload: dict[str, Any] | None = None
-    ) -> None:
-        if occurrence["id"] in self._in_flight:
-            return
-        self._in_flight.add(occurrence["id"])
-        task = asyncio.create_task(
-            self._run_wallpaper_refresh(occurrence, prepared_payload or {}),
-            name=f"pet-wallpaper-{occurrence['id']}",
-        )
-        self._slow_tasks.add(task)
-
-        def _done(completed: asyncio.Task[None], occ_id: int = occurrence["id"]) -> None:
-            self._in_flight.discard(occ_id)
-            self._slow_tasks.discard(completed)
-
-        task.add_done_callback(_done)
-
-    async def _run_wallpaper_refresh(
-        self, occurrence: dict[str, Any], prepared_payload: dict[str, Any]
-    ) -> None:
-        if self.wallpaper is None:
-            self.db.mark_occurrence(
-                occurrence["id"],
-                "failed",
-                error="wallpaper service unavailable",
-                detail="wallpaper refresh failed: service unavailable",
-            )
-            return
-        try:
-            report = await self.wallpaper.refresh_async()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            log.exception("wallpaper refresh failed")
+            log.exception("slow event execution failed: %s", occurrence.get("occurrence_key"))
             self.db.mark_occurrence(
                 occurrence["id"],
                 "failed",
                 error=str(exc)[:500],
-                detail=f"wallpaper refresh failed: {exc}",
+                actor="system",
+                event_type="failed",
+                detail=f"execution failed: {exc}",
             )
-            return
-        payload = {
-            "reason": prepared_payload.get("reason", "needs_refresh"),
-            "report": report.as_dict(),
-            "current_id": self.wallpaper.snapshot().get("current", {}).get("id")
-            if self.wallpaper.snapshot().get("current")
-            else None,
-        }
-        if not report.ok:
-            self.db.mark_occurrence(
-                occurrence["id"],
-                "failed",
-                error="no wallpaper was refreshed",
-                detail=f"wallpaper refresh produced nothing: {report.detail}",
-            )
-            return
-        self.db.complete_occurrence(
-            occurrence["id"],
-            prepared_payload=payload,
-            detail=report.detail,
-        )
-
-    async def _generate_whisper(
-        self, occurrence: dict[str, Any]
-    ) -> tuple[str | None, str | None]:
-        if not self.llm.available:
-            return None, None
-        now = self._now()
-        system = prompts.system_prompt(
-            self.config.pet.persona,
-            self.config.pet.name,
-            now,
-            history_times=False,
-        )
-        meme_entry = None
-        if self.config.memes.enabled and self.config.memes.whisper_enabled:
-            meme_entry = self.memes.pick_random()
-        instruction = str(
-            _json_dict(occurrence.get("definition_payload")).get("prompt")
-            or prompts.WHISPER_INSTRUCTION
-        )
-        if meme_entry is not None:
-            instruction += prompts.whisper_meme_instruction(meme_entry.desc)
-        raw = await self.llm.generate(system, [{"role": "user", "content": instruction}])
-        text = prompts.clean_whisper(raw)
-        if not text:
-            return None, None
-        return text, (meme_entry.name if meme_entry is not None else None)
-
-    # ----- action execution ----------------------------------------------
-    def _execute_occurrence(
-        self,
-        occurrence: dict[str, Any],
-        now: datetime,
-        definition_payload: dict[str, Any] | None = None,
-        prepared_payload: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        definition_payload = (
-            definition_payload
-            if definition_payload is not None
-            else _json_dict(occurrence.get("definition_payload"))
-        )
-        prepared_payload = (
-            prepared_payload
-            if prepared_payload is not None
-            else _json_dict(occurrence.get("prepared_payload"))
-        )
-        action = occurrence.get("action") or ""
-        now_ts = now.timestamp()
-
-        if action == "night.enter":
-            self.night_active = True
-            # A new night always starts awake; stale sleep/mute state is cleared
-            # defensively so a missed previous exit cannot leak into this night.
-            self.muted = False
-            self.sleeping = False
-            return self.db.complete_occurrence(
-                occurrence["id"], detail="night.enter"
-            )
-
-        if action == "night.exit":
-            self.night_active = False
-            self.muted = False
-            self.sleeping = False
-            return self.db.complete_occurrence(
-                occurrence["id"], detail="night.exit"
-            )
-
-        if action == "mute.start":
-            sleep_only = bool(prepared_payload.get("sleep_only"))
-            if not sleep_only:
-                self.muted = True
-            self.sleeping = True
-            return self.db.complete_occurrence(
-                occurrence["id"],
-                detail="mute.start (sleep only)" if sleep_only else "mute.start",
-            )
-
-        if action == "mute.end":
-            self.muted = False
-            return self.db.complete_occurrence(
-                occurrence["id"], detail="mute.end"
-            )
-
-        if action in GREETING_EVENT_TYPES:
-            event_type = GREETING_EVENT_TYPES[action]
-            event_date = str(occurrence.get("scheduled_local") or "")[:10]
-            if not event_date:
-                event_date = now.date().isoformat()
-            if self.db.send_record_exists(event_type, event_date):
-                self.db.mark_occurrence(
-                    occurrence["id"],
-                    "skipped",
-                    skip_reason="duplicate",
-                    detail="greeting already recorded for this date",
-                )
-                return {"ok": False, "duplicate": True, "message": None}
-            text = occurrence.get("prepared_text")
-            if not text:
-                self.db.mark_occurrence(
-                    occurrence["id"],
-                    "skipped",
-                    skip_reason="no_content",
-                    detail="greeting had no prepared text",
-                )
-                return {"ok": False, "duplicate": False, "message": None}
-            meme = occurrence.get("prepared_meme")
-            message = {
-                "role": "assistant",
-                "content": text,
-                "kind": "whisper",
-                "action": None,
-                "meme": meme,
-                "created_at": now_ts,
-            }
-            send_record = {
-                "event_type": event_type,
-                "event_date": event_date,
-                "line_id": prepared_payload.get("line_id"),
-                "text_snapshot": text,
-                "meme_snapshot": meme,
-            }
-            result = self.db.complete_occurrence(
-                occurrence["id"],
-                message=message,
-                send_record=send_record,
-                detail=f"{event_type} prepared and sent",
-            )
-            if result.get("message"):
-                self.on_message(result["message"])
-            return result
-
-        if action in ("reminder", "message.fixed"):
-            text = occurrence.get("prepared_text") or definition_payload.get("text")
-            if not text:
-                self.db.mark_occurrence(
-                    occurrence["id"],
-                    "skipped",
-                    skip_reason="no_content",
-                    detail="fixed message has no text",
-                )
-                return {"ok": False, "duplicate": False, "message": None}
-            kind = str(definition_payload.get("kind") or "whisper")
-            is_disturb = action == "message.fixed" and kind == "disturb"
-            if is_disturb:
-                message_kind = "chat"
-                message_action = (
-                    None if prepared_payload.get("safe") else animations.TEMPER
-                )
-            else:
-                message_kind = "chat" if kind == "chat" else "whisper"
-                message_action = definition_payload.get("action")
-            meme = occurrence.get("prepared_meme") or definition_payload.get("meme")
-            record = None
-            if is_disturb:
-                event_date = str(
-                    prepared_payload.get("event_date")
-                    or now.date().isoformat()
-                )
-                record = {
-                    "event_type": "disturb",
-                    "event_date": event_date,
-                    "line_id": prepared_payload.get("line_id"),
-                    "text_snapshot": text,
-                    "meme_snapshot": meme,
-                }
-            message = {
-                "role": "assistant",
-                "content": text,
-                "kind": message_kind,
-                "action": message_action,
-                "meme": meme,
-                "created_at": now_ts,
-            }
-            result = self.db.complete_occurrence(
-                occurrence["id"],
-                message=message,
-                send_record=record,
-                detail=(
-                    f"disturb reply ({prepared_payload.get('trigger') or 'unknown'})"
-                    if is_disturb
-                    else f"{action} sent"
-                ),
-            )
-            if result.get("message"):
-                self.on_message(result["message"])
-            return result
-
-        if action == "random.action":
-            name = prepared_payload.get("animation") or definition_payload.get(
-                "animation"
-            )
-            if name:
-                self.latest_animation = {
-                    "id": int(occurrence["id"]),
-                    "name": str(name),
-                    "kind": "action",
-                    "created_at": now_ts,
-                }
-                self.on_animation(str(name), "action", str(occurrence["id"]))
-            return self.db.complete_occurrence(
-                occurrence["id"], detail=f"random action: {name}"
-            )
-
-        if action == "random.meme":
-            meme = occurrence.get("prepared_meme") or prepared_payload.get("meme")
-            if not meme:
-                self.db.mark_occurrence(
-                    occurrence["id"],
-                    "skipped",
-                    skip_reason="no_content",
-                    detail="no meme available",
-                )
-                return {"ok": False, "duplicate": False, "message": None}
-            message = {
-                "role": "assistant",
-                "content": "",
-                "kind": "whisper",
-                "action": None,
-                "meme": meme,
-                "created_at": now_ts,
-            }
-            result = self.db.complete_occurrence(
-                occurrence["id"],
-                message=message,
-                detail=f"random meme: {meme}",
-            )
-            if result.get("message"):
-                self.on_message(result["message"])
-            return result
-
-        if action == "maintenance.cleanup":
-            retention = timedelta(days=self.config.schedule.retention_days)
-            log_retention = timedelta(days=self.config.schedule.log_retention_days)
-            removed_occ = self.db.cleanup_occurrences((now - retention).timestamp())
-            removed_logs = self.db.cleanup_logs((now - log_retention).timestamp())
-            return self.db.complete_occurrence(
-                occurrence["id"],
-                detail=f"cleaned occurrences={removed_occ}, logs={removed_logs}",
-            )
-
-        self.db.mark_occurrence(
-            occurrence["id"],
-            "failed",
-            error=f"unsupported action: {action}",
-            actor="system",
-            event_type="retry",
-            detail=f"unsupported action: {action}",
-        )
-        return {"ok": False, "duplicate": False, "message": None}
 
     # ------------------------------------------------------------------
     # disturbance + mute delay
@@ -1792,9 +2064,9 @@ class ScheduleEngine:
     def disturb(self, trigger: str, *, text: str = "") -> dict[str, Any] | None:
         """Handle a night-time interaction and return the reply message, if any.
 
-        The reply itself is a real occurrence (status ready, scheduled now) that
-        goes through the same execution / transaction / logging path as the
-        dispatcher.  It is simply executed synchronously for responsiveness.
+        The reply is immediate: it goes through the unified action layer but
+        does not create an ``event_occurrences`` row.  Delaying/cancelling the
+        mute chain still writes ordinary schedule events.
         """
 
         if not self.config.night.enabled or not self.night_active:
@@ -1845,26 +2117,21 @@ class ScheduleEngine:
             )
         if picked is None:
             return None
-        key = f"system.disturb:{now_ts:.3f}:{time.time_ns()}"
-        occurrence, _ = self.db.insert_occurrence(
-            definition_id="system.disturb",
-            occurrence_key=key,
-            scheduled_at=now_ts,
-            scheduled_local=now.isoformat(),
-            status="ready",
-            prepared_text=picked.get("text"),
-            prepared_meme=picked.get("meme"),
+        result = self.actions.execute_sync(
+            "message.fixed",
+            None,
+            now,
+            definition_payload={"kind": "disturb"},
             prepared_payload={
                 "night_start": night_marker,
                 "trigger": trigger,
                 "event_date": event_date,
                 "line_id": picked.get("line_id"),
                 "safe": is_safe,
+                "text": picked.get("text"),
+                "meme": picked.get("meme"),
             },
         )
-        if occurrence is None:
-            return None
-        result = self._execute_occurrence(occurrence, now)
         return result.get("message")
 
     # ------------------------------------------------------------------

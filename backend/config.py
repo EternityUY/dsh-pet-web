@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .env import load_env
 
@@ -25,6 +27,49 @@ def parse_hhmm(value: str) -> time:
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         raise ValueError(f"时间超出范围：{value!r}")
     return time(hour, minute)
+
+
+LOCAL_CONTENT_PREFIX = "/api/headwindow/local/"
+LOCAL_CONTENT_ROOTS = ("assets", "content", "web")
+
+
+def resolve_content_url(source: str | None, root: Path | None = None) -> str:
+    """Turn a configured local path or URL into something a browser can load.
+
+    Absolute URLs, root-relative URLs, ``data:`` and ``blob:`` values are passed
+    through untouched.  Everything else is treated as a path inside the project
+    and served through the local-content route.  This keeps music, video, games
+    and web pages independent of whether they are hosted locally or remotely.
+    """
+
+    text = str(source or "").strip()
+    if not text:
+        return ""
+    if text.startswith(("http://", "https://", "//", "/", "data:", "blob:")):
+        return text
+    # Windows drive paths look like a URL scheme ("C:"); handle them before
+    # the generic scheme check below.
+    windows_absolute = bool(re.match(r"^[A-Za-z]:[\\/]", text))
+    if not windows_absolute and re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", text):
+        return text
+    if windows_absolute or text.startswith(("/", "\\")):
+        candidate = Path(text)
+        if root is not None:
+            try:
+                text = candidate.resolve().relative_to(root.resolve()).as_posix()
+            except (OSError, ValueError):
+                # A path outside the project is still accepted verbatim; the
+                # local-content route will answer 404 instead of leaking it.
+                return text.replace("\\", "/")
+        else:
+            return text.replace("\\", "/")
+    normalized = text.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return LOCAL_CONTENT_PREFIX + quote(
+        normalized,
+        safe="/:@!$&'()*+,;=-._~",
+    )
 
 
 class NightConfig(BaseModel):
@@ -116,6 +161,99 @@ class ScheduleConfig(BaseModel):
     maintenance_time: str = "03:30"
 
 
+class AmbientConfig(BaseModel):
+    ambient_max_delay_sec: int = Field(120, ge=0, le=3600)
+    ambient_guard_sec: int = Field(10, ge=0, le=600)
+    window_min_gap_sec: int = Field(20, ge=0, le=3600)
+
+
+class HeadWindowAppConfig(BaseModel):
+    id: str
+    title: str = ""
+    kind: str = "iframe"
+    source: str | None = None
+    url: str | None = None
+    src: str | None = None
+    media_type: str | None = None
+    width: int = Field(320, ge=80, le=2400)
+    height: int = Field(220, ge=80, le=2400)
+    weight: float = Field(1.0, ge=0.0)
+    enabled: bool = True
+    autoplay: bool = True
+    muted: bool = False
+    allow: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pick_source(cls, data: object) -> object:
+        if isinstance(data, dict):
+            payload = dict(data)
+            if not payload.get("source"):
+                payload["source"] = payload.get("url") or payload.get("src")
+            return payload
+        return data
+
+    @field_validator("id")
+    @classmethod
+    def _clean_id(cls, value: str) -> str:
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError("headwindow App 的 id 不能为空")
+        return text
+
+    @model_validator(mode="after")
+    def _normalize(self) -> "HeadWindowAppConfig":
+        kind = str(self.kind or "iframe").strip().lower()
+        if kind in ("music", "audio"):
+            kind = "media"
+            self.media_type = "audio"
+        elif kind == "video":
+            kind = "media"
+            self.media_type = "video"
+        elif kind in ("web", "link", "url", "page", "html", "game"):
+            kind = "iframe"
+        self.kind = kind or "iframe"
+        if self.media_type:
+            media = str(self.media_type).strip().lower()
+            if media in ("music",):
+                media = "audio"
+            self.media_type = media
+        if not self.title:
+            self.title = self.id
+        return self
+
+    def public(self, root: Path | None = None) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "kind": self.kind,
+            "source": resolve_content_url(self.source, root),
+            "media_type": self.media_type,
+            "width": self.width,
+            "height": self.height,
+            "weight": self.weight,
+            "enabled": self.enabled,
+            "autoplay": self.autoplay,
+            "muted": self.muted,
+            "allow": self.allow,
+        }
+
+
+class HeadWindowConfig(BaseModel):
+    enabled: bool = True
+    ttl_sec: int = Field(60, ge=1, le=3600)
+    auto_media: bool = True
+    apps: list[HeadWindowAppConfig] = Field(default_factory=list)
+
+
+class DebugConfig(BaseModel):
+    enabled: bool = True
+    allow_remote: bool = False
+    token: str = ""
+    max_pending: int = Field(20, ge=0, le=1000)
+    max_requests_per_minute: int = Field(30, ge=0, le=10000)
+
+
 class AppInfo(BaseModel):
     name: str = "大肥鱼 Web 宠物"
     version: str = "0.5.0"
@@ -138,6 +276,7 @@ class PetConfig(BaseModel):
     random_action_max_sec: int = Field(70, ge=3)
     schedule_browse_chance: float = Field(0.18, ge=0.0, le=1.0)
     wallpaper_change_chance: float = Field(0.1, ge=0.0, le=1.0)
+    headwindow_chance: float = Field(0.1, ge=0.0, le=1.0)
     click_sound_enabled: bool = True
     click_sound_volume: float = Field(0.35, ge=0.0, le=1.0)
 
@@ -211,6 +350,10 @@ class Config(BaseModel):
     night: NightConfig = Field(default_factory=NightConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     wallpaper: WallpaperConfig = Field(default_factory=WallpaperConfig)
+    ambient: AmbientConfig = Field(default_factory=AmbientConfig)
+    headwindow: HeadWindowConfig = Field(default_factory=HeadWindowConfig)
+    debug: DebugConfig = Field(default_factory=DebugConfig)
+    root: Path | None = Field(default=None, exclude=True)
 
     @property
     def llm_api_key(self) -> str:
@@ -247,4 +390,6 @@ def load_config(root: Path) -> Config:
         raw = json.loads(config_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"config.json 不是合法 JSON：{exc}") from exc
-    return Config.model_validate(raw).normalize()
+    config = Config.model_validate(raw).normalize()
+    config.root = root.resolve()
+    return config

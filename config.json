@@ -19,6 +19,7 @@
     "random_action_max_sec": 70,
     "schedule_browse_chance": 0.18,
     "wallpaper_change_chance": 0.1,
+    "headwindow_chance": 0.1,
     "click_sound_enabled": true,
     "click_sound_volume": 0.35
   },
@@ -89,6 +90,86 @@
     "random_window": ["08:00", "23:00"],
     "random_min_gap_sec": 1800,
     "maintenance_time": "03:30"
+  },
+  "ambient": {
+    "ambient_max_delay_sec": 120,
+    "ambient_guard_sec": 10,
+    "window_min_gap_sec": 20
+  },
+  "headwindow": {
+    "enabled": true,
+    "ttl_sec": 60,
+    "auto_media": true,
+    "apps": [
+      {
+        "id": "retro-pong",
+        "title": "复古乒乓",
+        "kind": "game",
+        "source": "web/games/retro-pong/index.html",
+        "width": 400,
+        "height": 250,
+        "weight": 1,
+        "enabled": true
+      },
+      {
+        "id": "demo-music",
+        "title": "示例音乐（芯片音乐）",
+        "kind": "music",
+        "source": "content/media/retro-theme.wav",
+        "width": 300,
+        "height": 120,
+        "weight": 1,
+        "enabled": true
+      },
+      {
+        "id": "demo-video",
+        "title": "示例视频（乒乓录像）",
+        "kind": "video",
+        "source": "content/media/retro-pong-demo.webm",
+        "width": 400,
+        "height": 250,
+        "weight": 1,
+        "enabled": true
+      },
+      {
+        "id": "web.example",
+        "title": "示例网页",
+        "kind": "iframe",
+        "source": "https://example.com/",
+        "width": 340,
+        "height": 240,
+        "weight": 1,
+        "enabled": false
+      },
+      {
+        "id": "media.local.example",
+        "title": "本地音乐示例",
+        "kind": "media",
+        "source": "content/media/example.mp3",
+        "media_type": "audio",
+        "width": 300,
+        "height": 120,
+        "weight": 1,
+        "enabled": false
+      },
+      {
+        "id": "video.local.example",
+        "title": "本地视频示例",
+        "kind": "video",
+        "source": "content/media/example.mp4",
+        "width": 420,
+        "height": 260,
+        "weight": 1,
+        "enabled": false
+      }
+    ]
+  },
+  "debug": {
+    "enabled": true,
+    "allow_remote": false,
+    "token": "",
+    "max_pending": 20,
+    "max_requests_per_minute": 30
   },
   "wallpaper": {
     "enabled": true,

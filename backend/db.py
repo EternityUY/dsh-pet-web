@@ -62,6 +62,7 @@ class Database:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     definition_id TEXT NOT NULL,
                     occurrence_key TEXT NOT NULL UNIQUE,
+                    origin TEXT NOT NULL DEFAULT 'schedule',
                     scheduled_at REAL NOT NULL,
                     scheduled_local TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'planned'
@@ -121,6 +122,34 @@ class Database:
             }
             if "meme" not in columns:
                 self._conn.execute("ALTER TABLE messages ADD COLUMN meme TEXT")
+            occurrence_columns = {
+                row["name"]
+                for row in self._conn.execute(
+                    "PRAGMA table_info(event_occurrences)"
+                ).fetchall()
+            }
+            try:
+                with self._conn:
+                    if "origin" not in occurrence_columns:
+                        self._conn.execute(
+                            "ALTER TABLE event_occurrences "
+                            "ADD COLUMN origin TEXT NOT NULL DEFAULT 'schedule'"
+                        )
+                    self._conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_occurrences_origin_status "
+                        "ON event_occurrences(origin, status, scheduled_at)"
+                    )
+                    self._conn.execute(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS "
+                        "idx_occurrences_ambient_pending "
+                        "ON event_occurrences(origin) "
+                        "WHERE origin='ambient' AND status IN ('planned','ready')"
+                    )
+            except sqlite3.IntegrityError as exc:
+                raise RuntimeError(
+                    "event_occurrences 迁移失败：存在多条 pending ambient，"
+                    "请先清理后再启动"
+                ) from exc
             self._conn.commit()
 
     @staticmethod
@@ -284,6 +313,7 @@ class Database:
             "id": int(row["id"]),
             "definition_id": row["definition_id"],
             "occurrence_key": row["occurrence_key"],
+            "origin": row["origin"] if "origin" in keys else "schedule",
             "scheduled_at": float(row["scheduled_at"]),
             "scheduled_local": row["scheduled_local"],
             "status": row["status"],
@@ -429,6 +459,7 @@ class Database:
         scheduled_at: float,
         scheduled_local: str,
         status: str = "ready",
+        origin: str = "schedule",
         prepared_text: str | None = None,
         prepared_meme: str | None = None,
         prepared_payload: dict[str, Any] | None = None,
@@ -439,14 +470,15 @@ class Database:
             cur = self._conn.execute(
                 """
                 INSERT OR IGNORE INTO event_occurrences(
-                    definition_id, occurrence_key, scheduled_at, scheduled_local,
-                    status, prepared_text, prepared_meme, prepared_payload,
-                    skip_reason, created_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    definition_id, occurrence_key, origin, scheduled_at,
+                    scheduled_local, status, prepared_text, prepared_meme,
+                    prepared_payload, skip_reason, created_at, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(definition_id),
                     str(occurrence_key),
+                    str(origin),
                     float(scheduled_at),
                     scheduled_local,
                     status,
@@ -505,6 +537,8 @@ class Database:
         self,
         *,
         definition_id: str | None = None,
+        origin: str | None = None,
+        action: str | None = None,
         since: float | None = None,
         until: float | None = None,
         occurrence_key_prefix: str | None = None,
@@ -517,6 +551,12 @@ class Database:
         if definition_id is not None:
             clauses.append("o.definition_id=?")
             values.append(str(definition_id))
+        if origin is not None:
+            clauses.append("o.origin=?")
+            values.append(str(origin))
+        if action is not None:
+            clauses.append("d.action=?")
+            values.append(str(action))
         if since is not None:
             clauses.append("o.scheduled_at>=?")
             values.append(float(since))
@@ -536,16 +576,74 @@ class Database:
             rows = self._conn.execute(query, values).fetchall()
         return [self._row_to_occurrence(row) for row in rows]
 
-    def occurrences_between(
-        self, start_ts: float, end_ts: float, limit: int = 200
-    ) -> list[dict[str, Any]]:
+    def latest_terminal_occurrence(
+        self,
+        *,
+        origin: str | None = None,
+        actions: Sequence[str] | None = None,
+    ) -> dict[str, Any] | None:
+        clauses = ["o.status IN ('done','skipped','cancelled','failed')"]
+        values: list[Any] = []
+        if origin is not None:
+            clauses.append("o.origin=?")
+            values.append(str(origin))
+        if actions:
+            clauses.append(
+                "d.action IN (" + ",".join("?" for _ in actions) + ")"
+            )
+            values.extend(str(item) for item in actions)
+        query = (
+            self._select_occurrence_join()
+            + "WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY o.updated_at DESC, o.id DESC LIMIT 1"
+        )
         with self._lock:
-            rows = self._conn.execute(
-                self._select_occurrence_join()
-                + "WHERE o.scheduled_at >= ? AND o.scheduled_at <= ? "
-                "ORDER BY o.scheduled_at ASC, o.id ASC LIMIT ?",
-                (float(start_ts), float(end_ts), int(limit)),
-            ).fetchall()
+            row = self._conn.execute(query, values).fetchone()
+        return self._row_to_occurrence(row) if row else None
+
+    def count_pending_occurrences(
+        self,
+        *,
+        origin: str | None = None,
+        definition_id: str | None = None,
+    ) -> int:
+        clauses = ["status IN ('planned','ready')"]
+        values: list[Any] = []
+        if origin is not None:
+            clauses.append("origin=?")
+            values.append(str(origin))
+        if definition_id is not None:
+            clauses.append("definition_id=?")
+            values.append(str(definition_id))
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM event_occurrences WHERE "
+                + " AND ".join(clauses),
+                values,
+            ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def occurrences_between(
+        self,
+        start_ts: float,
+        end_ts: float,
+        limit: int = 200,
+        *,
+        exclude_origin: str | None = None,
+    ) -> list[dict[str, Any]]:
+        query = (
+            self._select_occurrence_join()
+            + "WHERE o.scheduled_at >= ? AND o.scheduled_at <= ? "
+        )
+        values: list[Any] = [float(start_ts), float(end_ts)]
+        if exclude_origin is not None:
+            query += "AND o.origin != ? "
+            values.append(str(exclude_origin))
+        query += "ORDER BY o.scheduled_at ASC, o.id ASC LIMIT ?"
+        values.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(query, values).fetchall()
         return [self._row_to_occurrence(row) for row in rows]
 
     def update_occurrence(self, occurrence_id: int, **fields: Any) -> None:
@@ -775,6 +873,78 @@ class Database:
                 "message": None,
                 "occurrence": self.get_occurrence(occurrence_id),
             }
+
+    def record_immediate_message(
+        self,
+        *,
+        message: dict[str, Any],
+        send_record: dict[str, Any] | None = None,
+        created_at: float | None = None,
+    ) -> dict[str, Any]:
+        """Insert an immediate (non-occurrence) message and its send record.
+
+        Used by night-disturb replies: the reply is synchronous and must not
+        create a row in ``event_occurrences``.
+        """
+
+        now = time.time() if created_at is None else float(created_at)
+        role = message.get("role", "assistant")
+        if role not in ("user", "assistant"):
+            raise ValueError("invalid role")
+        kind = message.get("kind", "chat")
+        if kind not in ("chat", "whisper"):
+            raise ValueError("invalid kind")
+        content = str(message.get("content") or "")
+        created = float(message.get("created_at", now))
+        with self._lock:
+            with self._conn:
+                cur = self._conn.execute(
+                    "INSERT INTO messages(role, content, kind, action, meme, "
+                    "created_at) VALUES(?, ?, ?, ?, ?, ?)",
+                    (
+                        role,
+                        content,
+                        kind,
+                        message.get("action"),
+                        message.get("meme"),
+                        created,
+                    ),
+                )
+                message_id = int(cur.lastrowid)
+                if send_record is not None:
+                    self._conn.execute(
+                        "INSERT INTO send_records(event_type, event_date, line_id, "
+                        "text_snapshot, meme_snapshot, message_id, created_at) "
+                        "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            str(send_record["event_type"]),
+                            str(send_record["event_date"]),
+                            send_record.get("line_id"),
+                            send_record.get("text_snapshot"),
+                            send_record.get("meme_snapshot"),
+                            message_id,
+                            now,
+                        ),
+                    )
+                    line_id = send_record.get("line_id")
+                    if line_id:
+                        self._conn.execute(
+                            "INSERT INTO sentence_usage(line_id, last_used_at, "
+                            "use_count) VALUES(?, ?, 1) "
+                            "ON CONFLICT(line_id) DO UPDATE SET "
+                            "last_used_at=excluded.last_used_at, "
+                            "use_count=sentence_usage.use_count+1",
+                            (str(line_id), now),
+                        )
+        return {
+            "id": message_id,
+            "role": role,
+            "content": content,
+            "kind": kind,
+            "action": message.get("action"),
+            "meme": message.get("meme"),
+            "created_at": created,
+        }
 
     # ----- send records / sentence usage ---------------------------------
     def send_record_exists(self, event_type: str, event_date: str) -> bool:

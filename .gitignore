@@ -12,3 +12,13 @@ data/tts_cache/
 data/wallpapers/
 _downloads/
 models/sensevoice/*.onnx
+
+# Editor files
+.idea/
+plan/.idea/
+
+# User-supplied media stays local; demo files are tracked explicitly.
+content/media/*
+!content/media/README.md
+!content/media/retro-theme.wav
+!content/media/retro-pong-demo.webm

@@ -13,13 +13,13 @@
 - **日程系统**：事件模板/实例/日志三层、确定性补发、随机事件预案，以及模型日程工具（提醒/固定消息）
 - **日程查看与桌宠小本本**：页面右下角 `📒 日程` 打开只读查看器，可切换昨日/今天/明天/后天；空闲时桌宠会自己翻头顶小本本，固定尺寸、始终在头顶，先看今天再看明天，循环思考动画，悬停或按住会暂停，内部事件字号更小
 - **壁纸池与头顶抽奖**：维持 5 张必应静态 + 5 张动态（含永久内置海面）的最佳努力；旧静态 3 天、旧动态 5 天自动归档到 `data/wallpapers/archive/`；动态壁纸由模型生成可运行的 HTML/CSS/Canvas，并在沙箱 iframe 中播放；抽奖时头顶显示 10 张缩略图，抽中哪张换哪张
-- **调试面板**：`🧪 调试` 可手动延迟 5 秒触发“自己翻看日程本”“自己做个随机动作”或“自己换背景”；换背景可勾选“触发更新壁纸”，同步刷新静态图库后再抽
+- **调试面板**：`🧪 调试` 只调用统一事件接口，延迟由事件 `scheduled_at` 控制（默认 5 秒）；可触发翻日程、随机动作、随机音乐/视频、换背景、打开头顶窗口、只刷新静态壁纸
 - 多设备同步：一台设备发消息，其他设备也会看到气泡和聊天记录
 - 纯 FastAPI + 原生 HTML/CSS/JS，无 Node 构建步骤
 
-## 架构（规划中：统一事件与头顶窗口）
+## 架构：统一事件与头顶窗口
 
-> 下图是按 [plan/unified-event-plan.md](plan/unified-event-plan.md) 实现后的目标架构，**不代表当前仓库已经全部实现**。当前实现见下方的“夜间模式与日程”“壁纸池与头顶抽奖”等章节。
+> 下图对应 [plan/unified-event-plan.md](plan/unified-event-plan.md) 已落地的统一事件架构。
 
 ```mermaid
 flowchart TB
@@ -57,7 +57,7 @@ flowchart TB
   API -->|"最新值 · 不 ack / 不补发"| CLIENT
 ```
 
-### 目标架构要点
+### 架构要点
 
 - **一个调度器**：`ScheduleEngine` 里的 Planner 负责固定事件，Dispatcher 只负责到点执行；高频 ambient 由同一个引擎里的链式调度生成，最多只有一条 pending。
 - **一个动作层**：`ActionExecutor` 是唯一动作实现。定时、调试、ambient 走 `Dispatcher -> occurrence -> ActionExecutor`；聊天、点击、拖动等即时交互直接进入同一个执行层或前端表现层，不写事件表。
@@ -65,7 +65,7 @@ flowchart TB
 - **head window**：服务端通过 `latest_window` 下发最新头顶窗口命令；浏览器 `HeadWindowHost` 同一时间只显示一个窗口，支持原生 App 和宽松 iframe（任意 URL、不设 sandbox）。
 - **推送不追求可靠队列**：`/api/state` 每 2 秒轮询；窗口、动画、气泡都按 `latest_*` 最新值处理，不做 ack、不补发，错过就错过；多客户端、多 tab 不做强同步。
 - **客户端只上报 `visible` / `ready`**：ambient 只要任意一个可见 ready 客户端就触发，其他客户端自己跳过。
-- **当前实现与目标的差别**：旧前端随机定时器、直接 `/api/wallpapers/draw` 等迁移项仍在计划里，具体见计划文件。
+- **旧前端随机定时器已删除**：随机动作、翻日程、换背景、调试执行都由服务端事件驱动；浏览器只负责显示 `latest_*`。
 
 ## 启动
 
@@ -147,12 +147,12 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 - 固定夜间事件、维护清理事件由系统生成；模型只能创建/修改/取消 `reminder` 和 `message.fixed`。
 - 问候在准备阶段从句子池选好并固化，不调模型；错过 grace 的问候不补发。
 - 用户提醒错过 grace 后在 `schedule.reminder_resend_window_sec` 窗口内生成补发实例，等待页面活跃且未静音时执行。
-- 旧白天碎碎念/随机动作定时器默认保留；将 `schedule.random_events_enabled` 设为 `true` 后启用日程随机事件，并自动停用同类旧定时器，避免双份触发。
+- 自主随机动作由服务端 ambient 链生成，不再依赖前端定时器。链按 `pet.random_action_min_sec` / `pet.random_action_max_sec` 间隔，从上一条 ambient 终态续排；最多只有一条 pending ambient（数据库部分唯一索引兜底）。夜间、静音、没有可见且 ready 的客户端时暂停，恢复后继续。
+- ambient 动作权重来自 `pet.schedule_browse_chance`、`pet.wallpaper_change_chance`、`pet.headwindow_chance`，剩余概率做普通随机动作；`schedule.random_events_enabled` 仍只控制每日随机事件预案，和 ambient 是两套预案。
 - 模型日程工具默认开启，每天最多创建 `schedule.model_daily_create_limit` 条；`schedule.model_tools_enabled=false` 可关闭。
-- 查看日程：点击页面底部 `📒 日程`（在 `💬 对话记录` 右边）打开只读查看器，按昨日/今天/明天/后天切换。它直接读 `event_occurrences`，系统内部的夜间/静音/维护事件也会显示。
-- 桌宠小本本：旧随机动作定时器会按 `pet.schedule_browse_chance`（默认 `0.18`）随机选择“翻日程”。打开后循环思考动画，先翻今天再翻明天，自动滑一段停一下；鼠标悬停或手指按住会暂停，移开继续，翻完自动收起。日程为空时不会打开。小本本固定宽度 `340px`、高度按窗口 `clamp(120px, 30vh, 240px)`，始终在桌宠上方，内部事件文字更小，列表在固定高度内滚动。
-- 小本本挂在旧随机动作定时器上；如果设置 `schedule.random_events_enabled=true` 后旧定时器被停用，这个自动翻日程也会一起停，手动打开 `📒 日程` 不受影响。
-- 调试：`🧪 调试` 打开调试面板，可手动延迟 5 秒触发“自己翻看日程本”或“自己做个随机动作”；连续点击以最后一次为准，触发失败会提示原因。
+- 查看日程：点击页面底部 `📒 日程`（在 `💬 对话记录` 右边）打开只读查看器，按昨日/今天/明天/后天切换。它直接读 `event_occurrences`，系统内部的夜间/静音/维护事件也会显示；`origin=ambient` 默认隐藏，debug 接口可加 `include_ambient=true` 查看。
+- 桌宠小本本：ambient 选中“翻日程”时由服务端事件打开头顶窗口，先翻今天再翻明天，自动滑一段停一下；鼠标悬停或手指按住会暂停，移开继续，翻完自动收起。日程为空时不会打开。
+- 调试：`🧪 调试` 打开调试面板，只请求服务端事件（origin=debug），默认 5 秒后由 Dispatcher 执行；可触发翻日程、随机动作、随机音乐/视频、换背景、打开指定/随机窗口、只刷新静态壁纸；连续点击会各自生成事件，受 pending 上限和频率限制。调试默认只允许本机访问，远程需开启 `debug.allow_remote` 并配置 `debug.token`。
 - 回归测试：`python -m unittest discover -s tests`；测试使用临时 SQLite，不会碰 `data/pet.db`。
 
 ## 壁纸池与头顶抽奖
@@ -163,9 +163,9 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 - 目标池：5 张静态 + 5 张动态。内置“深海气泡”永久保留并计入 1 张动态；其余动态由 DeepSeek 生成自包含 HTML/CSS/JS/Canvas，首次生成后长期保留，超过 `wallpaper.dynamic_max_age_days`（默认 5 天）后归档。
 - 静态壁纸同时拉取必应归档接口的 `idx=0` 与 `idx=8` 两页，默认 3 天过期；过期不删除，归档保留。必应超时或不足时，会用模型生成的动态壁纸补足空位。
 - 正常换背景只使用当前图库；如果发现非当前壁纸过期或池子不满，会安排一条“更新壁纸”日程事件（`system.wallpaper_refresh` / `wallpaper.refresh`），延迟 `wallpaper.refresh_delay_sec`（默认 300 秒）异步执行，本次先用旧图库。
-- 调试勾选“触发更新壁纸”时，只同步刷新静态图库（必应），不刷新动态图库、不安排刷新事件；然后照常抽奖。动态壁纸始终通过 `sandbox="allow-scripts"` 的 iframe 播放，并注入 CSP，禁止联网、存储和跳转。
+- 自动/调试换背景统一走 `wallpaper.draw` 事件：服务端按 occurrence key 做幂等抽奖，只抽一次，把 `selected + items` 放进 `latest_window` 命令；所有客户端显示同一结果，客户端不再自己读取 current 判断中奖。
+- 调试勾选“触发更新壁纸”时，先同步刷新静态图库（必应）再抽；不勾选则只抽现有背景。动态壁纸始终通过 `sandbox="allow-scripts"` 的 iframe 播放，并注入 CSP，禁止联网、存储和跳转。
 - 换壁纸成功后，抽奖卡片收起，桌宠会播放“点击回应-开心跃动”（缺失时依次回退到挠痒咯咯笑、元气挥手）；如果当时正在聊天、拖拽或睡觉，不会打断当前状态。
-- 旧随机动作定时器保持原有逻辑；每次触发时按 `pet.schedule_browse_chance`（默认 0.18）翻日程，按 `pet.wallpaper_change_chance`（默认 0.10）换背景，其余做随机动作。换背景失败会退回随机动作。
 
 ## 换成人设“小千”
 
@@ -295,8 +295,16 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | `pet.whisper_enabled` | 是否自动碎碎念 |
 | `pet.whisper_interval_sec` | 自动碎碎念间隔，默认 300 秒 |
 | `pet.random_action_min_sec/max_sec` | 随机小动作间隔 |
-| `pet.schedule_browse_chance` | 旧定时器每次随机时选择“翻日程”的概率，默认 `0.18`，`0` 可关闭 |
-| `pet.wallpaper_change_chance` | 旧定时器每次随机时选择“换背景”的概率，默认 `0.10`，`0` 可关闭 |
+| `pet.schedule_browse_chance` | ambient 每次选择“翻日程”的概率，默认 `0.18`，`0` 可关闭 |
+| `pet.wallpaper_change_chance` | ambient 每次选择“换背景”的概率，默认 `0.10`，`0` 可关闭 |
+| `pet.headwindow_chance` | ambient 每次选择“打开头顶窗口”的概率，默认 `0.10`，`0` 可关闭 |
+| `ambient.ambient_max_delay_sec` / `ambient_guard_sec` | ambient 随机间隔上限与事件空位保护秒数 |
+| `ambient.window_min_gap_sec` | 两次窗口类 ambient 之间的最小间隔，默认 `20` 秒 |
+| `headwindow.enabled` / `ttl_sec` | 头顶窗口总开关与默认 TTL |
+| `headwindow.auto_media` | 是否自动发现 `content/media/` 下的音乐/视频，默认 `true` |
+| `headwindow.apps` | 自定义头顶 App 列表，见下方说明 |
+| `debug.enabled` / `allow_remote` / `token` | 调试入口开关、是否允许远程、远程令牌（请求头 `x-debug-token`） |
+| `debug.max_pending` / `max_requests_per_minute` | 调试事件 pending 上限与频率限制 |
 | `pet.click_sound_enabled/volume` | 点击音效 |
 | `llm.model` | 默认 `deepseek-flash`；不要用 `deepseek-pro` |
 | `voice.enabled` | 总语音开关 |
@@ -314,7 +322,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | `schedule.horizon_days` | 提前展开的天数 |
 | `schedule.reminder_resend_window_sec` | 提醒错过后的补发窗口 |
 | `schedule.retention_days` / `log_retention_days` | 事件实例与日志清理天数 |
-| `schedule.random_events_enabled` | 是否启用日程随机事件（默认 false，旧定时器保留） |
+| `schedule.random_events_enabled` | 是否启用每日随机事件预案（默认 false；ambient 链独立于此开关） |
 | `schedule.model_tools_enabled` / `model_daily_create_limit` | 模型日程工具开关与每日创建上限 |
 | `wallpaper.enabled` | 壁纸池总开关；关闭后调试换背景和自动换背景都不可用 |
 | `wallpaper.pool_size` / `static_count` / `dynamic_count` | 目标池大小与静态/动态数量，默认 `10/5/5` |
@@ -331,6 +339,53 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | `memes.cooldown_sec` | 兜底冷却秒数，默认 `15` |
 | `memes.max_candidates` | 每次最多给模型看的候选数，默认 `30` |
 
+### 头顶窗口 App
+
+内置 DOM App 是 `schedule-notebook`（日程本）和 `wallpaper-lottery`（壁纸抽奖）。自定义 App 写在 `headwindow.apps`，`kind` 决定宿主怎么挂载，`source` 同时支持本地资源和网络链接：
+
+```json
+{
+  "headwindow": {
+    "enabled": true,
+    "ttl_sec": 60,
+    "apps": [
+      {
+        "id": "local-music",
+        "title": "本地音乐",
+        "kind": "media",
+        "source": "content/media/demo.mp3",
+        "media_type": "audio",
+        "weight": 1,
+        "enabled": true
+      },
+      {
+        "id": "demo-game",
+        "title": "网页小游戏",
+        "kind": "game",
+        "source": "https://example.com/game/",
+        "width": 520,
+        "height": 360,
+        "weight": 1,
+        "enabled": true
+      }
+    ]
+  }
+}
+```
+
+- `kind` 可以是 `iframe` / `media` / `dom`；`music`、`audio`、`video`、`web`、`link`、`url`、`page`、`html`、`game` 会按语义归一到这三类。
+- `source`：`https://...`、`//cdn...`、`/...` 直接使用；`assets/...`、`content/...`、`web/...` 或项目内 Windows 绝对路径会映射到 `/api/headwindow/local/...`。
+- 自定义 `iframe` 不设 sandbox、不限制 URL；媒体默认尝试自动播放，被浏览器拦截时显示降级链接；`width/height` 会按视口收缩，宿主跟随桌宠头部。
+- 本机资源只开放 `assets/`、`content/`、`web/` 三个目录给 `/api/headwindow/local/`，不会暴露 `.env`、数据库等文件。
+- 仓库内置一个启用的复古游戏 `retro-pong`（`web/games/retro-pong/index.html`）：双 AI 自动对打，点底部按钮可切手动；`config.json` 里 `web.example`、`media.local.example`、`video.local.example` 是默认关闭的示例。
+- 默认还启用了两个可直接试的示例：`demo-music`（`content/media/retro-theme.wav`，8 秒芯片音乐）和 `demo-video`（`content/media/retro-pong-demo.webm`，6 秒乒乓录像）。
+- 把本地音乐/视频直接放进 `content/media/` 就会自动发现，并加入调试下拉框和随机池；无需逐条写配置。`headwindow.auto_media` 默认 `true`，设为 `false` 可关闭自动发现。
+- 也可以在 `headwindow.apps` 显式配置某个文件（自定义标题、尺寸、权重、开关）；显式配置优先于自动发现，同一个文件不会重复出现。
+- 支持自动发现的扩展名：音乐 `.mp3/.m4a/.aac/.ogg/.oga/.opus/.wav/.flac`，视频 `.mp4/.webm/.ogv/.mov/.m4v`。子目录也会扫描。
+- 调试面板的“打开头顶窗口”下拉框有“🎲 随机已启用窗口”，会按 `weight` 从已启用的自定义 App 里随机选一个游戏/视频/音乐；也可以直接指定某个 App。另有独立的“随机播放音乐”“随机播放视频”按钮，只从对应 `kind` 的已启用 App 里抽。
+- 想让游戏/视频/音乐经常出现，提高 `pet.headwindow_chance`（默认 `0.10`）；想临时只手动触发，就把 App 的 `weight` 设为 `0`，调试仍能指定打开，但 ambient 不会随机到它。
+- 浏览器会拦截“带声音的自动播放”：视频会先尝试有声播放，失败后自动降级为静音播放；纯音乐通常需要用户点一下媒体控件才能开始，这是浏览器策略而不是事件系统限制。
+
 ## 接口
 
 | 方法 | 路径 | 说明 |
@@ -339,10 +394,12 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | GET | `/api/bootstrap` | 首屏配置、最近聊天、清空序号 |
 | GET | `/api/animations` | 动画清单、动作池、点击音效 |
 | GET | `/api/memes` | 启用模块、完整图片库、模块元数据、图片 URL、情绪标签和开关 |
-| GET | `/api/state?client_id=` | 共享气泡、busy、下次碎碎念、聊天数 |
-| GET | `/api/schedule?start=YYYY-MM-DD&end=YYYY-MM-DD` | 只读日程范围查询，按天分组，包含内部事件；不传日期则查今天 |
+| GET | `/api/state?client_id=&visible=1&ready=1` | 共享气泡、busy、下次碎碎念、聊天数、`latest_window`；同时上报客户端可见/就绪状态 |
+| GET | `/api/schedule?start=YYYY-MM-DD&end=YYYY-MM-DD&include_ambient=false` | 只读日程范围查询，按天分组，包含内部事件；ambient 默认隐藏，不传日期则查今天 |
+| POST | `/api/debug/events/request` | `{"kind":"browse|wallpaper|random_action|window|music|video|refresh_static","app_id":null,"delay_sec":5,"refresh_static":false}`；服务端写入 `origin=debug` 事件 |
+| GET | `/api/headwindow/local/{path}` | 本机头顶窗口资源，仅限 `assets/`、`content/`、`web/` |
 | GET | `/api/wallpapers` | 当前壁纸、图库、过期状态与是否需要更新 |
-| POST | `/api/wallpapers/draw` | `{"refresh_static":false}`；抽一张并切换，`/api/state` 会同步到其他页面；勾选调试更新时传 `true` |
+| POST | `/api/wallpapers/draw` | 兼容保留的手动抽奖接口；宠物自动/调试换背景已改由 `wallpaper.draw` 事件执行 |
 | GET | `/api/wallpapers/{id}/image` | 静态壁纸图片 |
 | GET | `/api/wallpapers/{id}/code` | 动态壁纸 HTML（已注入 CSP） |
 | GET | `/api/messages?after_id=&limit=` | 增量聊天记录 |
@@ -365,13 +422,14 @@ dsh-pet-web/
     animations.py        动画池、动作分类
     memes.py             表情清单、情绪关键词筛选、随机选图
     db.py                SQLite 聊天记录 / 日程 / 发送记录 / 清空序号
-    schedule.py          Planner + Dispatcher、夜间事件链、提醒、日程工具
-    wallpapers.py        壁纸池、必应抓取、动态壁纸生成/校验/归档、异步刷新
+    schedule.py          Planner + Dispatcher、ambient 链、夜间事件链、提醒、日程工具
+    actions.py           ActionExecutor 与全部动作实现（唯一执行层）
+    wallpapers.py        壁纸池、必应抓取、动态壁纸生成/校验/归档、幂等抽奖
     sentences.py         固定句池加载、按星期/时段加权选句
     llm.py               DeepSeek OpenAI 兼容客户端（支持原生工具调用）
     tts.py               Edge TTS 缓存、重试、备用音色
     asr.py               SenseVoice + sherpa-onnx 语音识别
-    service.py           聊天锁、记忆、碎碎念调度、共享状态
+    service.py           聊天锁、记忆、客户端 visible/ready、共享状态
   web/
     index.html
     style.css

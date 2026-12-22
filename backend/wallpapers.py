@@ -147,6 +147,7 @@ class WallpaperService:
             "updated_at": time.time(),
             "items": [self._builtin_item()],
             "archive": [],
+            "draws": {},
         }
 
     def _load_pool(self) -> dict[str, Any]:
@@ -172,6 +173,9 @@ class WallpaperService:
         archive = data.get("archive")
         if not isinstance(archive, list):
             archive = []
+        draws = data.get("draws")
+        if not isinstance(draws, dict):
+            draws = {}
         current_id = str(data.get("current_id") or BUILTIN_OCEAN_ID)
         if current_id not in {item["id"] for item in items}:
             current_id = BUILTIN_OCEAN_ID
@@ -181,6 +185,7 @@ class WallpaperService:
             "updated_at": float(data.get("updated_at") or time.time()),
             "items": items,
             "archive": archive,
+            "draws": draws,
         }
         return pool
 
@@ -623,9 +628,41 @@ class WallpaperService:
     # ------------------------------------------------------------------
     # public operations
     # ------------------------------------------------------------------
-    async def draw(self) -> dict[str, Any]:
+    async def draw(self, *, draw_key: str | None = None) -> dict[str, Any]:
         async with self._lock:
             now = time.time()
+            key = str(draw_key) if draw_key else None
+            draws = self._pool.setdefault("draws", {})
+            if not isinstance(draws, dict):
+                draws = {}
+                self._pool["draws"] = draws
+            if key and isinstance(draws.get(key), dict):
+                entry = draws[key]
+                selected_id = str(entry.get("selected_id") or "")
+                selected_item = self._item_by_id(selected_id)
+                if selected_item is not None:
+                    # Replay the saved result instead of drawing a second time.
+                    # This is the crash/retry path for wallpaper.draw events.
+                    if self._pool.get("current_id") != selected_id:
+                        self._pool["current_id"] = selected_id
+                        self._save_pool_locked()
+                    result = self.snapshot()
+                    result["selected"] = next(
+                        (
+                            item
+                            for item in result["items"]
+                            if item["id"] == selected_id
+                        ),
+                        None,
+                    )
+                    result["draw_replayed"] = True
+                    return result
+                saved = entry.get("selected")
+                if isinstance(saved, dict):
+                    result = self.snapshot()
+                    result["selected"] = saved
+                    result["draw_replayed"] = True
+                    return result
             items = self._pool.get("items", [])
             if not items:
                 self._pool["items"] = [self._builtin_item()]
@@ -647,6 +684,24 @@ class WallpaperService:
                 and self._expired(old_current, now)
             ):
                 self._archive_item_locked(old_current, now)
+            selected_public = self._public_item(selected, now)
+            if key:
+                draws[key] = {
+                    "selected_id": selected["id"],
+                    "selected": selected_public,
+                    "created_at": now,
+                }
+                # Keep the replay ledger bounded; old entries are only useful
+                # for a crash/retry soon after the original event.
+                if len(draws) > 200:
+                    ordered = sorted(
+                        draws.items(),
+                        key=lambda pair: float(
+                            (pair[1] or {}).get("created_at") or 0
+                        ),
+                    )
+                    for old_key, _ in ordered[: len(draws) - 200]:
+                        draws.pop(old_key, None)
             self._save_pool_locked()
             result = self.snapshot()
             result["selected"] = next(
@@ -655,8 +710,9 @@ class WallpaperService:
                     for item in result["items"]
                     if item["id"] == selected["id"]
                 ),
-                None,
+                selected_public,
             )
+            result["draw_replayed"] = False
             return result
 
     async def refresh_static(self) -> RefreshReport:

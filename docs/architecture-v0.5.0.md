@@ -1,5 +1,7 @@
 # dsh-pet-web 当前架构（v0.5.0）
 
+> 本文是 v0.5.0 时期的历史架构说明。统一事件、服务端 ambient 链、`HeadWindowHost` 与调试事件入口已在 v0.5.1 落地，当前结构见 [README.md](../README.md) 与 [HANDOFF.md](../HANDOFF.md)。
+>
 > 当前分支：`feature/wallpaper-pool`
 > 服务入口：`http://127.0.0.1:8765/`
 > 进程模型：单进程 FastAPI + uvicorn

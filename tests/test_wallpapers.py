@@ -214,6 +214,28 @@ class WallpaperServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(snapshot["selected"]["id"], "builtin.ocean")
         self.assertEqual(snapshot["current"]["id"], snapshot["selected"]["id"])
 
+    async def test_draw_is_idempotent_for_the_same_occurrence_key(self) -> None:
+        await self.service.refresh_async()
+        first = await self.service.draw(draw_key="ambient:test-key")
+        self.assertFalse(first["draw_replayed"])
+        self.assertIsNotNone(first["selected"])
+
+        second = await self.service.draw(draw_key="ambient:test-key")
+        self.assertTrue(second["draw_replayed"])
+        self.assertEqual(second["selected"]["id"], first["selected"]["id"])
+        self.assertEqual(second["current"]["id"], first["current"]["id"])
+        self.assertEqual(
+            [item["id"] for item in second["items"]],
+            [item["id"] for item in first["items"]],
+        )
+
+    async def test_different_draw_keys_can_select_different_items(self) -> None:
+        await self.service.refresh_async()
+        first = await self.service.draw(draw_key="event:one")
+        second = await self.service.draw(draw_key="event:two")
+        self.assertFalse(second["draw_replayed"])
+        self.assertNotEqual(first["selected"]["id"], second["selected"]["id"])
+
 
 class FakeWallpaperService:
     def __init__(self) -> None:
