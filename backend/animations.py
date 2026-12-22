@@ -6,6 +6,8 @@ assets are from the dsh-pet project; see ASSETS-NOTICE.md.
 
 from __future__ import annotations
 
+import random
+
 IDLE = ["待机呼吸休闲"]
 CLICKS = [
     "点击回应-开心跃动",
@@ -28,6 +30,55 @@ WHISPER_ANIMATIONS = [
     "碎碎念-发呆碎碎念",
     "碎碎念-对屏碎碎念",
 ]
+
+# Head-window activities -> short "focused / enjoying" reactions for the pet.
+# Names must exist in assets/.  The server picks one when a window opens and
+# sends it with the window command; the client only plays what it receives.
+ACTIVITY_ACTIONS = {
+    "game": [
+        "原地专心玩魔方",
+        "下五子棋",
+        "工作状态-忙碌点按",
+        "工作状态-思考冒泡",
+        "工作状态-雀跃庆祝",
+    ],
+    "music": [
+        "悠闲哼歌",
+        "轻快摇摆舞",
+        "可爱宅舞",
+        "优雅女仆舞",
+    ],
+    "video": [
+        "工作状态-思考冒泡",
+        "深度思考碎碎念",
+        "悠闲哼歌",
+        "轻快摇摆舞",
+        "原地敲击桌面互动",
+    ],
+    "focus": [
+        "原地专心玩魔方",
+        "工作状态-忙碌点按",
+        "工作状态-思考冒泡",
+        "工作状态-清点归档",
+        "深度思考碎碎念",
+        "写代码",
+    ],
+    "enjoy": [
+        "悠闲哼歌",
+        "轻快摇摆舞",
+        "点击回应-开心跃动",
+        "工作状态-雀跃庆祝",
+        "开心小跑",
+    ],
+}
+
+
+def pick_activity_animation(activity: str | None) -> str | None:
+    """Pick one playable reaction for a head-window activity."""
+
+    names = ACTIVITY_ACTIONS.get(str(activity or "").strip().lower())
+    return random.choice(names) if names else None
+
 
 # Categories and weights are taken from the shipped dsh-pet config.
 CATEGORIES = [
@@ -164,6 +215,8 @@ def all_animation_names() -> list[str]:
     names.append(THINKING)
     for category in CATEGORIES:
         names.extend(category["actions"])
+    for pool in ACTIVITY_ACTIONS.values():
+        names.extend(pool)
     # preserve order, drop duplicates
     return list(dict.fromkeys(names))
 
@@ -180,5 +233,6 @@ def manifest() -> dict:
         "temper": TEMPER,
         "categories": CATEGORIES,
         "actions": chat_action_names(),
+        "activities": ACTIVITY_ACTIONS,
         "click_sound": "/assets/sound/click-duck.wav",
     }

@@ -175,6 +175,7 @@ const state = {
   headWindowApp: null,
   headWindowPaused: false,
   headWindowMedia: null,
+  headWindowAnimation: null,
   headWindowLoadTimer: null,
   headWindowTtlTimer: null,
   headWindowToken: 0,
@@ -784,6 +785,8 @@ function applyBootstrap(boot, anim, memes) {
   const temper = anim.temper || "";
   const categories = Array.isArray(anim.categories) ? anim.categories.slice() : [];
   const actions = Array.isArray(anim.actions) ? anim.actions.slice() : [];
+  const activities =
+    anim.activities && typeof anim.activities === "object" ? anim.activities : {};
   const actionSet = new Set(actions);
   const allNames = new Set();
   for (const name of [
@@ -804,6 +807,12 @@ function applyBootstrap(boot, anim, memes) {
   for (const category of categories) {
     for (const name of category.actions || []) allNames.add(name);
   }
+  for (const names of Object.values(activities)) {
+    if (!Array.isArray(names)) continue;
+    for (const name of names) {
+      if (name) allNames.add(name);
+    }
+  }
   state.initial = {
     idle,
     thinking,
@@ -815,6 +824,7 @@ function applyBootstrap(boot, anim, memes) {
     temper,
     categories,
     actions,
+    activities,
     actionSet,
     allNames,
   };
@@ -887,6 +897,7 @@ class PetRenderer {
     this.seq = 0;
     this.mode = "idle";
     this.currentClipName = null;
+    this.actionSource = null;
     this.endedCleanup = null;
     this.pendingAction = null;
     this.position = null;
@@ -1276,6 +1287,7 @@ class PetRenderer {
     }
     const op = ++this.op;
     this.mode = "idle";
+    this.actionSource = null;
     const ok = await this.playClip(this.idleName, { loop: true });
     if (op !== this.op) return;
     if (!ok) {
@@ -1288,6 +1300,7 @@ class PetRenderer {
     if (this.mode === "drag") return;
     const op = ++this.op;
     this.mode = "thinking";
+    this.actionSource = null;
     const ok = await this.playClip(this.thinkingName, { loop: true });
     if (op !== this.op) return;
     if (!ok) {
@@ -1308,6 +1321,7 @@ class PetRenderer {
     }
     const op = ++this.op;
     this.mode = "action";
+    this.actionSource = source;
     const ok = await this.playClip(name, {
       once: true,
       onEnded: () => {
@@ -1343,6 +1357,7 @@ class PetRenderer {
     this.pendingAction = null;
     this.op += 1;
     this.mode = "drag";
+    this.actionSource = null;
     this.playClip(this.dragName, { loop: true }).catch(() => {});
   }
 
@@ -2558,7 +2573,7 @@ function mountIframeWindow(app) {
 function mountMusicVisualizerWindow(app, source) {
   const visualizerUrl = new URL("/static/music-visualizer/index.html", window.location.origin);
   visualizerUrl.searchParams.set("src", source);
-  visualizerUrl.searchParams.set("v", "0.5.1.8");
+  visualizerUrl.searchParams.set("v", "0.5.1.9");
   const title = String(app.title || "音乐");
   visualizerUrl.searchParams.set("title", title);
   const frame = document.createElement("iframe");
@@ -2634,7 +2649,7 @@ function mountMediaWindow(app) {
   return true;
 }
 
-async function openHeadWindow({ app_id, title, payload = {}, ttl_sec } = {}) {
+async function openHeadWindow({ app_id, title, payload = {}, ttl_sec, animation } = {}) {
   const app = state.headWindowApps.get(String(app_id || ""));
   if (!app || app.enabled === false) {
     showToast("没有找到这个头顶窗口", "error", 3600);
@@ -2643,12 +2658,14 @@ async function openHeadWindow({ app_id, title, payload = {}, ttl_sec } = {}) {
   if (state.headWindowOpen) {
     closeHeadWindow({ restoreIdle: false });
   }
+  state.headWindowAnimation = null;
   const commandToken = ++state.headWindowToken;
   state.headWindowOpen = true;
   state.headWindowCommand = {
     app_id: app.id,
     title: String(title || app.title || app.id),
     payload: payload && typeof payload === "object" ? payload : {},
+    animation: animation ? String(animation) : null,
     ttl_sec,
   };
   state.headWindowApp = app;
@@ -2691,6 +2708,19 @@ async function openHeadWindow({ app_id, title, payload = {}, ttl_sec } = {}) {
   }
   requestAnimationFrame(positionHeadWindow);
   scheduleHeadWindowTtl(ttl_sec);
+  const reaction = animation ? String(animation).trim() : "";
+  state.headWindowAnimation =
+    reaction &&
+    renderer &&
+    !state.nightActive &&
+    !state.sleeping &&
+    renderer.mode === "idle" &&
+    renderer.hasClip(reaction)
+      ? reaction
+      : null;
+  if (state.headWindowAnimation) {
+    renderer.playAction(state.headWindowAnimation, { source: "window" });
+  }
   return true;
 }
 
@@ -2700,6 +2730,8 @@ function closeHeadWindow({ restoreIdle = true, reason = "" } = {}) {
     return;
   }
   const app = state.headWindowApp;
+  const windowAnimation = state.headWindowAnimation;
+  state.headWindowAnimation = null;
   state.headWindowToken += 1;
   clearHeadWindowTtl();
   if (app?.unmount) {
@@ -2741,6 +2773,16 @@ function closeHeadWindow({ restoreIdle = true, reason = "" } = {}) {
   els.headWindowTitle.textContent = "";
   headWindowClosedExternal();
   if (
+    windowAnimation &&
+    renderer &&
+    renderer.mode === "action" &&
+    renderer.actionSource === "window" &&
+    !state.nightActive &&
+    !state.sleeping
+  ) {
+    // 动作是窗口的“陪玩/陪听”反应，窗口关了就不要继续做下去。
+    renderer.playIdle();
+  } else if (
     restoreIdle &&
     renderer &&
     renderer.mode === "thinking" &&
@@ -2768,6 +2810,7 @@ function handleLatestWindow(data) {
     title: data.title,
     payload: data.payload || {},
     ttl_sec: data.ttl_sec,
+    animation: data.animation,
   }).then((opened) => {
     if (!opened && data.app_id === "wallpaper-lottery") {
       state.wallpaperChanging = false;

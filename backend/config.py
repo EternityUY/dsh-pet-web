@@ -183,6 +183,7 @@ class HeadWindowAppConfig(BaseModel):
     muted: bool = False
     allow: str | None = None
     visualizer: bool = True
+    activity: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -204,7 +205,8 @@ class HeadWindowAppConfig(BaseModel):
 
     @model_validator(mode="after")
     def _normalize(self) -> "HeadWindowAppConfig":
-        kind = str(self.kind or "iframe").strip().lower()
+        raw_kind = str(self.kind or "iframe").strip().lower()
+        kind = raw_kind
         if kind in ("music", "audio"):
             kind = "media"
             self.media_type = "audio"
@@ -219,6 +221,31 @@ class HeadWindowAppConfig(BaseModel):
             if media in ("music",):
                 media = "audio"
             self.media_type = media
+        activity = str(self.activity or "").strip().lower()
+        if not activity:
+            if raw_kind in ("music", "audio"):
+                activity = "music"
+            elif raw_kind == "video":
+                activity = "video"
+            elif raw_kind == "game":
+                activity = "game"
+            elif self.media_type == "audio":
+                activity = "music"
+            elif self.media_type == "video":
+                activity = "video"
+            else:
+                source = str(self.source or "").split("?")[0].split("#")[0].lower()
+                if source.endswith(
+                    (".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac")
+                ):
+                    activity = "music"
+                elif source.endswith((".mp4", ".webm", ".ogv", ".mov", ".m4v")):
+                    activity = "video"
+        if activity == "audio":
+            activity = "music"
+        if activity not in ("game", "music", "video", "focus", "enjoy"):
+            activity = ""
+        self.activity = activity
         if not self.title:
             self.title = self.id
         return self
@@ -238,6 +265,7 @@ class HeadWindowAppConfig(BaseModel):
             "muted": self.muted,
             "allow": self.allow,
             "visualizer": self.visualizer,
+            "activity": self.activity,
         }
 
 

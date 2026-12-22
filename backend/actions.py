@@ -429,16 +429,22 @@ def _window_open(ex: ActionExecutor, occ, now, prepared, definition):
         if key not in ("app_id", "title")
     }
     payload.setdefault("app_id", app_id)
+    animation = animations.pick_activity_animation(app.get("activity"))
     window = engine.publish_window(
         app_id=app_id,
         title=title,
         payload=payload,
         ttl_sec=None,
+        animation=animation,
     )
     engine.db.complete_occurrence(
         occ["id"],
-        prepared_payload={"app_id": app_id, "window_id": window["id"]},
-        detail=f"window.open {app_id}",
+        prepared_payload={
+            "app_id": app_id,
+            "window_id": window["id"],
+            "animation": animation,
+        },
+        detail=f"window.open {app_id}" + (f" / {animation}" if animation else ""),
     )
     return {"ok": True, "duplicate": False, "message": None, "window": window}
 

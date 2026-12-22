@@ -14,6 +14,7 @@
 - **日程查看与桌宠小本本**：页面右下角 `📒 日程` 打开只读查看器，可切换昨日/今天/明天/后天；空闲时桌宠会自己翻头顶小本本，固定尺寸、始终在头顶，先看今天再看明天，循环思考动画，悬停或按住会暂停，内部事件字号更小
 - **壁纸池与头顶抽奖**：维持 5 张必应静态 + 5 张动态（含永久内置海面）的最佳努力；旧静态 3 天、旧动态 5 天自动归档到 `data/wallpapers/archive/`；动态壁纸由模型生成可运行的 HTML/CSS/Canvas，并在沙箱 iframe 中播放；抽奖时头顶显示 10 张缩略图，抽中哪张换哪张
 - **调试面板**：`🧪 调试` 只调用统一事件接口，延迟由事件 `scheduled_at` 控制（默认 5 秒）；可触发翻日程、随机动作、随机音乐/视频、换背景、打开头顶窗口、只刷新静态壁纸
+- **头顶活动联动**：打开游戏/音乐/视频窗口时，桌宠会随机做一段 10 秒的专注/享受动作（玩魔方、下五子棋、哼歌、摇摆、思考等），窗口关闭时立即收住；任意自定义网页窗口也能用 `activity` 指定 `game/music/video/focus/enjoy`
 - 多设备同步：一台设备发消息，其他设备也会看到气泡和聊天记录
 - 纯 FastAPI + 原生 HTML/CSS/JS，无 Node 构建步骤
 
@@ -62,7 +63,7 @@ flowchart TB
 - **一个调度器**：`ScheduleEngine` 里的 Planner 负责固定事件，Dispatcher 只负责到点执行；高频 ambient 由同一个引擎里的链式调度生成，最多只有一条 pending。
 - **一个动作层**：`ActionExecutor` 是唯一动作实现。定时、调试、ambient 走 `Dispatcher -> occurrence -> ActionExecutor`；聊天、点击、拖动等即时交互直接进入同一个执行层或前端表现层，不写事件表。
 - **事件表是台账**：`event_definitions -> event_occurrences -> event_logs`，`origin` 标明 `schedule / ambient / debug / model / user`。
-- **head window**：服务端通过 `latest_window` 下发最新头顶窗口命令；浏览器 `HeadWindowHost` 同一时间只显示一个窗口，支持原生 App 和宽松 iframe（任意 URL、不设 sandbox）。
+- **head window**：服务端通过 `latest_window` 下发最新头顶窗口命令（含可选的联动动作名）；浏览器 `HeadWindowHost` 同一时间只显示一个窗口，支持原生 App 和宽松 iframe（任意 URL、不设 sandbox），打开时播放服务端选好的专注/享受动作，关闭时收住。
 - **推送不追求可靠队列**：`/api/state` 每 2 秒轮询；窗口、动画、气泡都按 `latest_*` 最新值处理，不做 ack、不补发，错过就错过；多客户端、多 tab 不做强同步。
 - **客户端只上报 `visible` / `ready`**：ambient 只要任意一个可见 ready 客户端就触发，其他客户端自己跳过。
 - **旧前端随机定时器已删除**：随机动作、翻日程、换背景、调试执行都由服务端事件驱动；浏览器只负责显示 `latest_*`。
@@ -355,6 +356,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
         "id": "local-music",
         "title": "本地音乐",
         "kind": "media",
+        "activity": "music",
         "source": "content/media/demo.mp3",
         "media_type": "audio",
         "weight": 1,
@@ -365,6 +367,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
         "id": "demo-game",
         "title": "网页小游戏",
         "kind": "game",
+        "activity": "game",
         "source": "https://example.com/game/",
         "width": 520,
         "height": 360,
@@ -377,6 +380,8 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 ```
 
 - `kind` 可以是 `iframe` / `media` / `dom`；`music`、`audio`、`video`、`web`、`link`、`url`、`page`、`html`、`game` 会按语义归一到这三类。
+- `activity` 可选，决定桌宠在窗口打开时做的联动动作，可填 `game` / `music` / `video` / `focus` / `enjoy`；不填时按 `kind`（`game`→game、`music`/`audio`→music、`video`→video）或媒体文件扩展名自动推断。普通 `iframe`/`web` 默认不触发，避免看网页时乱做动作；需要时显式写 `activity` 即可。音乐/视频如果是网页链接而不是直链媒体，`kind` 用 `web`/`iframe` 并显式写 `activity`；代码不会硬编码 B 站、YouTube 等站点，避免把任意链接误判成媒体。
+- 联动动作由服务端在窗口命令生成时从 `backend/animations.py` 的 `ACTIVITY_ACTIONS` 里随机选一条（例如游戏：玩魔方/下五子棋/忙碌点按/思考/雀跃庆祝；音乐：哼歌/摇摆/宅舞/女仆舞；视频：思考/碎碎念/哼歌/摇摆/敲桌面），写进 `latest_window.animation`；浏览器只负责播放，窗口关闭或 TTL 到时立即收住，不会一直卡在动作里。`focus` / `enjoy` 可给任意网页窗口显式指定。
 - `source`：`https://...`、`//cdn...`、`/...` 直接使用；`assets/...`、`content/...`、`web/...` 或项目内 Windows 绝对路径会映射到 `/api/headwindow/local/...`。
 - 自定义 `iframe` 不设 sandbox、不限制 URL；媒体默认尝试自动播放，被浏览器拦截时显示降级链接；`width/height` 会按视口短边的约 80% 缩放，优先放在桌宠头顶，头顶放不下时优先侧边，最后才退到下方，横竖屏切换会自动重算。
 - 本机资源只开放 `assets/`、`content/`、`web/` 三个目录给 `/api/headwindow/local/`，不会暴露 `.env`、数据库等文件。

@@ -9,6 +9,7 @@ import unittest
 from datetime import date, datetime
 from pathlib import Path
 
+from backend import animations
 from backend.config import Config, HeadWindowAppConfig, night_window
 from backend.db import Database
 from backend.memes import MemePool
@@ -508,6 +509,95 @@ class UnifiedEventTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.tick(datetime(2026, 12, 21, 15, 0))
         self.assertEqual(self.engine.latest_window["app_id"], "retro-pong")
+
+    async def test_headwindow_activity_defaults_and_override(self) -> None:
+        game = HeadWindowAppConfig(
+            id="g", kind="game", source="web/games/retro-pong/index.html"
+        )
+        music = HeadWindowAppConfig(
+            id="m", kind="music", source="content/media/theme.wav"
+        )
+        video = HeadWindowAppConfig(
+            id="v", kind="video", source="content/media/clip.mp4"
+        )
+        webpage = HeadWindowAppConfig(
+            id="w", kind="web", source="https://example.com/"
+        )
+        focused = HeadWindowAppConfig(
+            id="f",
+            kind="iframe",
+            activity="focus",
+            source="https://example.com/",
+        )
+        inferred = HeadWindowAppConfig(
+            id="i", kind="media", source="content/media/theme.mp3"
+        )
+        self.assertEqual(game.kind, "iframe")
+        self.assertEqual(game.activity, "game")
+        self.assertEqual(music.kind, "media")
+        self.assertEqual(music.media_type, "audio")
+        self.assertEqual(music.activity, "music")
+        self.assertEqual(video.kind, "media")
+        self.assertEqual(video.media_type, "video")
+        self.assertEqual(video.activity, "video")
+        self.assertEqual(webpage.kind, "iframe")
+        self.assertEqual(webpage.activity, "")
+        self.assertEqual(focused.activity, "focus")
+        self.assertEqual(inferred.activity, "music")
+        self.assertEqual(game.public()["activity"], "game")
+
+    async def test_window_open_adds_activity_animation(self) -> None:
+        self.config.headwindow.apps.extend(
+            [
+                HeadWindowAppConfig(
+                    id="game-app",
+                    title="Game",
+                    kind="game",
+                    source="web/games/retro-pong/index.html",
+                ),
+                HeadWindowAppConfig(
+                    id="music-app",
+                    title="Music",
+                    kind="music",
+                    source="content/media/theme.wav",
+                ),
+                HeadWindowAppConfig(
+                    id="video-app",
+                    title="Video",
+                    kind="video",
+                    source="content/media/clip.mp4",
+                ),
+            ]
+        )
+        cases = [
+            ("game-app", "game"),
+            ("music-app", "music"),
+            ("video-app", "video"),
+        ]
+        for second, (app_id, expected_activity) in enumerate(cases):
+            result = self.engine.request_debug_event(
+                kind="window", app_id=app_id, delay_sec=0
+            )
+            self.assertTrue(result["ok"])
+            await self.tick(datetime(2026, 12, 21, 15, 0, second))
+            window = self.engine.latest_window
+            self.assertEqual(window["app_id"], app_id)
+            self.assertIn(
+                window["animation"],
+                animations.ACTIVITY_ACTIONS[expected_activity],
+            )
+            occurrence = self.db.get_occurrence(result["occurrence"]["id"])
+            self.assertEqual(
+                occurrence["prepared_payload"]["animation"],
+                window["animation"],
+            )
+
+    async def test_schedule_window_has_no_activity_animation(self) -> None:
+        result = self.engine.request_debug_event(kind="browse", delay_sec=0)
+        self.assertTrue(result["ok"])
+        await self.tick(datetime(2026, 12, 21, 15, 0))
+        self.assertEqual(self.engine.latest_window["app_id"], "schedule-notebook")
+        self.assertIsNone(self.engine.latest_window["animation"])
 
     async def test_debug_random_window_requires_an_enabled_custom_app(self) -> None:
         self.config.headwindow.enabled = True

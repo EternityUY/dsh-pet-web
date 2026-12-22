@@ -520,6 +520,7 @@ class ScheduleEngine:
         title: str,
         payload: dict[str, Any] | None,
         ttl_sec: int | None = None,
+        animation: str | None = None,
     ) -> dict[str, Any]:
         now = self._now()
         window = {
@@ -527,6 +528,7 @@ class ScheduleEngine:
             "app_id": str(app_id),
             "title": str(title or app_id),
             "payload": dict(payload or {}),
+            "animation": animation,
             "created_at": now.timestamp(),
             "ttl_sec": int(ttl_sec or self.config.headwindow.ttl_sec),
         }
