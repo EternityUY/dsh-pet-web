@@ -996,12 +996,24 @@ class PetRenderer {
 
   updateBubbleSide() {
     if (!this.position) return;
-    const petTop = this.position.y - this.petH / 2;
-    const bubbleVisible = !els.bubble.hidden;
-    const bubbleNeeded = bubbleVisible
-      ? (state.bubbleHeight || els.bubble.offsetHeight || 120) + 20
-      : 0;
-    els.bubble.classList.toggle("is-below", bubbleVisible && petTop < bubbleNeeded);
+    const bubble = els.bubble;
+    // 气泡永远留在人物上方：位置不够时向下压进人物区域，而不是翻到脚下。
+    bubble.classList.remove("is-below");
+    if (bubble.hidden) {
+      bubble.style.removeProperty("--bubble-shift");
+      return;
+    }
+    const petRect = this.pet.getBoundingClientRect();
+    const stageRect = this.stage.getBoundingClientRect();
+    const bubbleHeight = bubble.offsetHeight || state.bubbleHeight || 0;
+    // CSS 里气泡底边在人物高度的 84% 处；换算成视口坐标后求出自然顶边。
+    const naturalBottom = petRect.top + petRect.height * 0.16 + 2;
+    const naturalTop = naturalBottom - bubbleHeight;
+    const minTop = stageRect.top + 8;
+    // 允许气泡压到人物头顶，但不能压到人物脚下，也不能被舞台顶部裁掉。
+    const maxShift = Math.max(0, petRect.bottom - 4 - naturalBottom);
+    const shift = Math.min(Math.max(0, minTop - naturalTop), maxShift);
+    bubble.style.setProperty("--bubble-shift", `${shift}px`);
     if (els.scheduleNotebook) {
       els.scheduleNotebook.classList.remove("is-below");
     }
@@ -2546,7 +2558,7 @@ function mountIframeWindow(app) {
 function mountMusicVisualizerWindow(app, source) {
   const visualizerUrl = new URL("/static/music-visualizer/index.html", window.location.origin);
   visualizerUrl.searchParams.set("src", source);
-  visualizerUrl.searchParams.set("v", "0.5.1.7");
+  visualizerUrl.searchParams.set("v", "0.5.1.8");
   const title = String(app.title || "音乐");
   visualizerUrl.searchParams.set("title", title);
   const frame = document.createElement("iframe");
@@ -3326,6 +3338,7 @@ function showBubble(msg) {
 function hideBubble() {
   clearTimeout(bubbleTimer);
   els.bubble.hidden = true;
+  els.bubble.style.removeProperty("--bubble-shift");
   state.currentBubbleText = "";
   state.currentBubbleKind = "";
 }

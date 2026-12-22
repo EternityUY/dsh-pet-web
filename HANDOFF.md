@@ -47,7 +47,7 @@
   - `models/sensevoice/`：`tokens.txt` + `LICENSE`；`model.int8.onnx`（约 228 MB）不随 Git 提交
   - `assets/`：约 206 MB，动画/音效/字体/logo；`assets/memes/packs/` 下按模块放表情和 `pack.json`
   - `data/pet.db`：聊天记录与日程/发送记录；`data/tts_cache/`：TTS 缓存；`data/wallpapers/`：壁纸池/归档（自动创建，已在 `.gitignore`）
-- 前端静态资源查询串当前是 `?v=0.5.1.7`（统一事件、ambient 链、HeadWindowHost、调试随机窗口、内置复古乒乓、音乐/视频调试、音乐频谱、调试面板/头顶窗口响应式，以及调试去本机限制、换背景头顶窗口修复这版临时 bump，未改应用版本号）。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
+- 前端静态资源查询串当前是 `?v=0.5.1.8`（统一事件、ambient 链、HeadWindowHost、调试随机窗口、内置复古乒乓、音乐/视频调试、音乐频谱、调试面板/头顶窗口响应式、调试去本机限制、换背景头顶窗口修复，以及表情气泡不再翻到脚下这版临时 bump，未改应用版本号）。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
 
 ## 3. 已实现功能
 
@@ -85,6 +85,7 @@
   - ambient 链在 `ScheduleEngine` 内按 `pet.random_action_min_sec/max_sec` 从上一条终态续排；夜间、静音、没有可见且 ready 客户端时暂停。客户端在 `/api/state` 上报 `visible` / `ready`，`ready` 由宿主一处计算（页面可见、桌宠空闲、未拖动/聊天/日程查看器/头顶窗口/换背景）。ambient 动作权重为 `schedule_browse_chance`、`wallpaper_change_chance`、`headwindow_chance`，剩余概率随机动作。
   - `latest_window` 只保留最新值，不 ack、不重放；客户端首次拿到状态记下当前 id，后续只有 id 变化、未过 TTL、本页可见且 ready 才开窗，忙碌/隐藏/夜间直接跳过。内置 DOM App：`schedule-notebook`、`wallpaper-lottery`；自定义 App 在 `headwindow.apps`，支持 `iframe` / `media` / `dom`，`source` 可为本机 `assets/content/web` 相对路径或任意 URL，由 `/api/headwindow/local/...` 或直链加载，iframe 不设 sandbox。仓库内置已启用的 `retro-pong`（`web/games/retro-pong/index.html`），双 AI 自动对打、点击切手动；默认还启用了 `demo-music`（`content/media/retro-theme.wav`）和 `demo-video`（`content/media/retro-pong-demo.webm`）作为可直接调试的示例；`headwindow.auto_media=true` 时还会自动发现 `content/media/`（含子目录）里的音频/视频并加入调试下拉框与随机池，显式配置同一文件时显式条目优先；`content/media/README.md` 有说明。
   - **头顶窗口尺寸/位置**：按视口短边（`min(innerWidth, innerHeight)`）的约 80% 限制宽高，优先放在宠物头顶；头顶空间不足时优先侧边，最后才退到下方；窗口尺寸和位置在 resize/横竖屏切换时自动重算。
+  - **表情/文字气泡**：气泡永远在人物上方；空间不足时用 `--bubble-shift` 向下压进人物头顶区域（最多到人物底部），不再使用旧的 `is-below` 翻到脚下。表情图最大高度限制为 `min(30dvh, 240px)`，横屏也会跟着收缩。
   - **日程查看器与桌宠小本本**：`GET /api/schedule?start=&end=&include_ambient=` 只读查询 `event_occurrences`，按天返回，ambient 默认隐藏；`📒 日程` 按钮弹窗按昨日/今天/明天/后天切换。自动翻本本改为服务端 ambient 选中 `system.window_open` 后由头顶宿主打开，悬停/按住暂停、翻完自动收起；日程为空不开。
   - **音乐频谱**：`kind=media` 且 `media_type=audio` 的 App 默认 `visualizer: true`，前端不再直接挂 `<audio controls>`，而是用 `web/music-visualizer/index.html` 的 iframe 加载本地打包的 `audioMotion-analyzer 4.5.4`，隐藏音频、只画频谱；`visualizer: false` 可恢复普通播放器。频谱页支持本地文件和同源/CORS 远程文件；远程无 CORS 会自动降级为普通播放器；自动播放被拦截时显示“点击播放”。audioMotion 和频谱页面是 AGPL-3.0-or-later，许可和说明在 `web/vendor/audioMotion-analyzer/`。
   - **调试面板**：`🧪 调试` 只 POST `/api/debug/events/request`，由服务端写 `origin=debug`、`scheduled_at=now+delay` 的 occurrence；不再限制本机访问，也不使用远程 token，局域网内能访问到服务的客户端都可调用（需要关闭时把 `debug.enabled` 设为 `false`）。支持 `browse/wallpaper/random_action/window/music/video/refresh_static`，有 pending 数和每分钟频率上限；`window` 不传 `app_id` 时按 `weight` 从已启用自定义 App 随机选游戏/视频/音乐；`music` / `video` 只从对应 `media_type` 的 App 中随机选。面板按“日程与动作/音乐与视频/壁纸/头顶窗口”分组，使用正文字体而不是装饰字体，底部快捷按钮也改为正文字体。
@@ -172,6 +173,7 @@
 - 音乐频谱（前端 `?v=0.5.1.6`）：`pytest -q` 36 项通过，`node --check web/app.js` 和内联频谱模块脚本检查通过。用 Playwright + 系统 Edge 验证：调试音乐按钮会打开 `music-visualizer` iframe（本地或自动发现的 mp3），`audio` 正在播放、canvas 约为 298×120、页面高度 120、无 page error/console warning；直接打开频谱页无手势时显示“点击播放”，点击后正常播放；跨域无 CORS 的远程音源会自动降级为普通播放器并显示说明。频谱页加载 `audioMotion-analyzer 4.5.4`，本地许可在 `web/vendor/audioMotion-analyzer/LICENSE`（AGPL-3.0-or-later）。
 - 调试面板/头顶窗口响应式（前端 `?v=0.5.1.6`）：`pytest -q` 36 项通过，`node --check web/app.js` 通过。调试面板改用正文字体，按“日程与动作/音乐与视频/壁纸/头顶窗口”分组，7 个调试按钮逐个验证仍 POST 正确的 `kind`，并自动关闭面板；底部快捷按钮也改用正文字体。头顶窗口按 `min(窗口宽, 窗口高)` 的 80% 限制宽高：390×844 手机上 `retro-pong` 从 400×290 缩到 312×235 并位于宠物头顶上方约 10px，视频同为 312×235，音乐频谱 300×160，日程本 312×279 且列表可滚动；844×390 横屏手机放不下头顶时改为侧边 262×204，不再掉到脚下；横屏切换时位置自动重算；1024×768 平板仍保持 400×290 在头顶，无 page error/console warning。
 - 调试远程/换背景窗口修复（前端 `?v=0.5.1.7`）：`pytest -q` 36 项通过，`node --check web/app.js`、`compileall` 通过。移除 `/api/debug/events/request` 的本机判断以及 `debug.allow_remote`/`debug.token` 配置；通过本机局域网 IP 调用该接口返回 `ok: true`，从局域网地址打开页面后调试面板和“换背景”按钮也能正常触发。修复 `wallpaper-lottery` 头顶窗口：不再把独立抽奖卡片的 `left/top` 写进窗口，宿主 `scrollWidth==clientWidth`、`scrollHeight==clientHeight`；桌面 1280×800、手机 390×844/844×390 下抽奖卡片和 10 格都位于窗口内，动态壁纸预览 iframe 加 `scrolling="no"` 且仍能渲染 canvas；无 page error/console warning。
+- 表情气泡位置修复（前端 `?v=0.5.1.8`）：`pytest -q` 36 项通过，`node --check web/app.js` 通过。用 Playwright + 系统 Edge 在 375×667 短屏手机触发碎碎念表情气泡，修复前气泡带 `is-below` 且落在人物脚下、部分被舞台裁掉；修复后 375×667、390×844、844×390 及 1280×800 均不再出现 `is-below`，气泡保持在人物上方/允许覆盖人物，横屏也落在舞台内；无 page error/console warning。
 
 真实机器上已第一次跑过壁纸事件启动逻辑，但异步 300 秒事件本身的完整等待仍需真实时间验证。
 
