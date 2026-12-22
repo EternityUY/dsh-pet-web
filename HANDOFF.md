@@ -47,7 +47,7 @@
   - `models/sensevoice/`：`tokens.txt` + `LICENSE`；`model.int8.onnx`（约 228 MB）不随 Git 提交
   - `assets/`：约 206 MB，动画/音效/字体/logo；`assets/memes/packs/` 下按模块放表情和 `pack.json`
   - `data/pet.db`：聊天记录与日程/发送记录；`data/tts_cache/`：TTS 缓存；`data/wallpapers/`：壁纸池/归档（自动创建，已在 `.gitignore`）
-- 前端静态资源查询串当前是 `?v=0.5.1.6`（统一事件、ambient 链、HeadWindowHost、调试随机窗口、内置复古乒乓、音乐/视频调试、音乐频谱和调试面板/头顶窗口响应式这版临时 bump，未改应用版本号）。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
+- 前端静态资源查询串当前是 `?v=0.5.1.7`（统一事件、ambient 链、HeadWindowHost、调试随机窗口、内置复古乒乓、音乐/视频调试、音乐频谱、调试面板/头顶窗口响应式，以及调试去本机限制、换背景头顶窗口修复这版临时 bump，未改应用版本号）。改 `app.js`/`style.css` 后记得同步 bump，否则浏览器可能吃缓存。
 
 ## 3. 已实现功能
 
@@ -87,7 +87,7 @@
   - **头顶窗口尺寸/位置**：按视口短边（`min(innerWidth, innerHeight)`）的约 80% 限制宽高，优先放在宠物头顶；头顶空间不足时优先侧边，最后才退到下方；窗口尺寸和位置在 resize/横竖屏切换时自动重算。
   - **日程查看器与桌宠小本本**：`GET /api/schedule?start=&end=&include_ambient=` 只读查询 `event_occurrences`，按天返回，ambient 默认隐藏；`📒 日程` 按钮弹窗按昨日/今天/明天/后天切换。自动翻本本改为服务端 ambient 选中 `system.window_open` 后由头顶宿主打开，悬停/按住暂停、翻完自动收起；日程为空不开。
   - **音乐频谱**：`kind=media` 且 `media_type=audio` 的 App 默认 `visualizer: true`，前端不再直接挂 `<audio controls>`，而是用 `web/music-visualizer/index.html` 的 iframe 加载本地打包的 `audioMotion-analyzer 4.5.4`，隐藏音频、只画频谱；`visualizer: false` 可恢复普通播放器。频谱页支持本地文件和同源/CORS 远程文件；远程无 CORS 会自动降级为普通播放器；自动播放被拦截时显示“点击播放”。audioMotion 和频谱页面是 AGPL-3.0-or-later，许可和说明在 `web/vendor/audioMotion-analyzer/`。
-  - **调试面板**：`🧪 调试` 只 POST `/api/debug/events/request`，由服务端写 `origin=debug`、`scheduled_at=now+delay` 的 occurrence；默认只允许本机，远程需 `debug.allow_remote` + `debug.token`。支持 `browse/wallpaper/random_action/window/music/video/refresh_static`，有 pending 数和每分钟频率上限；`window` 不传 `app_id` 时按 `weight` 从已启用自定义 App 随机选游戏/视频/音乐；`music` / `video` 只从对应 `media_type` 的 App 中随机选。面板按“日程与动作/音乐与视频/壁纸/头顶窗口”分组，使用正文字体而不是装饰字体，底部快捷按钮也改为正文字体。
+  - **调试面板**：`🧪 调试` 只 POST `/api/debug/events/request`，由服务端写 `origin=debug`、`scheduled_at=now+delay` 的 occurrence；不再限制本机访问，也不使用远程 token，局域网内能访问到服务的客户端都可调用（需要关闭时把 `debug.enabled` 设为 `false`）。支持 `browse/wallpaper/random_action/window/music/video/refresh_static`，有 pending 数和每分钟频率上限；`window` 不传 `app_id` 时按 `weight` 从已启用自定义 App 随机选游戏/视频/音乐；`music` / `video` 只从对应 `media_type` 的 App 中随机选。面板按“日程与动作/音乐与视频/壁纸/头顶窗口”分组，使用正文字体而不是装饰字体，底部快捷按钮也改为正文字体。
   - **壁纸池与头顶抽奖**：`backend/wallpapers.py` 维护 `data/wallpapers/pool.json`，目标 5 静态（必应，3 天过期）+ 5 动态（含永久内置 `builtin.ocean`，模型生成的自包含 HTML/CSS/JS/Canvas，5 天过期）。旧静态/旧动态都归档到 `data/wallpapers/archive/`，不删除；文件名和目录只用 ASCII。动态 HTML 经过禁用外链/网络/存储/跳转的校验，并注入 CSP，前端放在 `sandbox="allow-scripts"` 的 iframe 中。
   - 必应抓取同时请求 `HPImageArchive.aspx` 的 `idx=0` 和 `idx=8` 两页，默认超时 8 秒；失败/不足时用模型生成的动态壁纸补位。模型并发生成上限 `wallpaper.llm_max_concurrent=2`。
   - 自动/调试换背景统一走 `wallpaper.draw` 事件：服务端按 occurrence key 做幂等抽奖，只抽一次，把 `selected + items` 放进窗口命令；客户端抽奖动画结束前不应用其他来源的 `wallpaper.current`，动画结束后应用同一结果。若发现过期或池子不满会写入 `system.wallpaper_refresh` 事件，延迟 `wallpaper.refresh_delay_sec=300` 秒异步更新。
@@ -127,7 +127,7 @@
 - `pet.schedule_browse_chance`：ambient 选择“翻日程”的概率，默认 0.18；`0` 关闭自动翻本本，手动查看器不受影响
 - `pet.wallpaper_change_chance`：ambient 选择“换背景”的概率，默认 0.10；`0` 关闭自动换背景，调试仍可用
 - `pet.headwindow_chance`：ambient 选择“打开头顶窗口”的概率，默认 0.10
-- `ambient`：`ambient_max_delay_sec` / `ambient_guard_sec` / `window_min_gap_sec`；`headwindow.enabled/ttl_sec/auto_media/apps`（音乐 App 可设 `visualizer: false` 恢复普通播放器）；`debug.enabled/allow_remote/token/max_pending/max_requests_per_minute`
+- `ambient`：`ambient_max_delay_sec` / `ambient_guard_sec` / `window_min_gap_sec`；`headwindow.enabled/ttl_sec/auto_media/apps`（音乐 App 可设 `visualizer: false` 恢复普通播放器）；`debug.enabled/max_pending/max_requests_per_minute`
 - `wallpaper.enabled` / `pool_size` / `static_count` / `dynamic_count`：壁纸池开关与目标数量（默认 `true` / `10` / `5` / `5`）
 - `wallpaper.static_max_age_days` / `dynamic_max_age_days`：静态 3 天、动态 5 天过期归档
 - `wallpaper.bing_timeout_sec` / `refresh_delay_sec` / `llm_max_concurrent`：必应超时 8 秒、异步刷新延迟 300 秒、模型并发 2
@@ -171,6 +171,7 @@
 - 统一事件（前端 `?v=0.5.1.6`）：`pytest -q` 36 项通过，`node --check web/app.js`（按 ES module 检查）、`python -m compileall` 通过。新增测试覆盖 old DB origin 迁移与 pending ambient 唯一索引、ambient ready 门控/执行时掉 ready、夜间跳过、终态接续、重启恢复、空位查找、request key 幂等、debug 绕过 ready/要求 active、debug 随机窗口、ambient 默认隐藏、壁纸 draw key 幂等；内置 `retro-pong` 用 Node 桩跑过 600 秒自动对打，比分正常推进；用 Playwright + 系统 Edge 无头浏览器验证了页面中文、桌宠待机视频加载、调试随机窗口打开 `retro-pong`、调试音乐/视频按钮能打开 `demo-music`/`demo-video`，也能自动发现并播放 `content/media/` 里的本地 mp3/mp4，无 page error/console warning。
 - 音乐频谱（前端 `?v=0.5.1.6`）：`pytest -q` 36 项通过，`node --check web/app.js` 和内联频谱模块脚本检查通过。用 Playwright + 系统 Edge 验证：调试音乐按钮会打开 `music-visualizer` iframe（本地或自动发现的 mp3），`audio` 正在播放、canvas 约为 298×120、页面高度 120、无 page error/console warning；直接打开频谱页无手势时显示“点击播放”，点击后正常播放；跨域无 CORS 的远程音源会自动降级为普通播放器并显示说明。频谱页加载 `audioMotion-analyzer 4.5.4`，本地许可在 `web/vendor/audioMotion-analyzer/LICENSE`（AGPL-3.0-or-later）。
 - 调试面板/头顶窗口响应式（前端 `?v=0.5.1.6`）：`pytest -q` 36 项通过，`node --check web/app.js` 通过。调试面板改用正文字体，按“日程与动作/音乐与视频/壁纸/头顶窗口”分组，7 个调试按钮逐个验证仍 POST 正确的 `kind`，并自动关闭面板；底部快捷按钮也改用正文字体。头顶窗口按 `min(窗口宽, 窗口高)` 的 80% 限制宽高：390×844 手机上 `retro-pong` 从 400×290 缩到 312×235 并位于宠物头顶上方约 10px，视频同为 312×235，音乐频谱 300×160，日程本 312×279 且列表可滚动；844×390 横屏手机放不下头顶时改为侧边 262×204，不再掉到脚下；横屏切换时位置自动重算；1024×768 平板仍保持 400×290 在头顶，无 page error/console warning。
+- 调试远程/换背景窗口修复（前端 `?v=0.5.1.7`）：`pytest -q` 36 项通过，`node --check web/app.js`、`compileall` 通过。移除 `/api/debug/events/request` 的本机判断以及 `debug.allow_remote`/`debug.token` 配置；通过本机局域网 IP 调用该接口返回 `ok: true`，从局域网地址打开页面后调试面板和“换背景”按钮也能正常触发。修复 `wallpaper-lottery` 头顶窗口：不再把独立抽奖卡片的 `left/top` 写进窗口，宿主 `scrollWidth==clientWidth`、`scrollHeight==clientHeight`；桌面 1280×800、手机 390×844/844×390 下抽奖卡片和 10 格都位于窗口内，动态壁纸预览 iframe 加 `scrolling="no"` 且仍能渲染 canvas；无 page error/console warning。
 
 真实机器上已第一次跑过壁纸事件启动逻辑，但异步 300 秒事件本身的完整等待仍需真实时间验证。
 

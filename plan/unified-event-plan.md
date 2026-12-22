@@ -93,8 +93,8 @@
    - debug 请求只能指定动作、白名单内的 `app_id` 和延迟；不能指定 priority/grace/definition、不能绕过保护定义。
    - `window.open` 和 `wallpaper.draw` 的执行结果放进窗口命令：壁纸命令携带本次抽取结果（selected + items/snapshot），客户端不再自己读取 `/api/wallpapers` 当前项来判断中奖结果。
    - 客户端收到壁纸窗口时，在抽奖动画结束前不应用其他来源的 `wallpaper.current` 更新；动画结束后再应用同一个结果。抽取失败就标记事件失败，不打开中奖窗口。
-   - 调试入口不能信任客户端传来的 source；单独设置 debug 入口，默认只允许本机或需要显式开启/令牌；对 `app_id`、延迟、pending 数量、触发频率做上限。
-   - 所有对外 HTTP 入口当前监听 `0.0.0.0`，新增的触发入口必须和现有页面 API 一样明确权限，不能默认暴露成“谁都能远程触发宠物动作”。
+   - 调试入口不能信任客户端传来的 source；单独设置 debug 入口。按后续要求，调试入口不再限制本机访问，也不再要求令牌；对 `app_id`、延迟、pending 数量、触发频率做上限。
+   - 所有对外 HTTP 入口当前监听 `0.0.0.0`；调试入口已按后续要求对局域网开放，其他新增的触发入口仍必须明确权限，不能默认暴露成“谁都能远程触发宠物动作”。
 
 ---
 
@@ -781,7 +781,7 @@ POST /api/debug/events/request
 - `kind` 只允许调试白名单：`browse` / `wallpaper` / `random_action` / `window` / `refresh_static`；
 - `app_id` 必须在已配置且启用的 App 白名单里；
 - `delay_sec` 限制在 0–30 秒；priority / grace / definition / occurrence_key 不允许请求方指定；
-- 默认 debug 入口只允许本机访问；如果要从其他设备调试，必须显式开启并配置令牌；
+- debug 入口不再限制本机访问，也不再要求令牌；局域网内能访问服务的设备都可调用，需要关闭时设置 `debug.enabled=false`；
 - 调试请求有 pending 数量上限和频率限制，防止堆积；
 - 返回创建的 occurrence 摘要；不直接执行动作。
 
@@ -878,7 +878,7 @@ GET /api/state?client_id=...&visible=1&ready=1
 - **调试无客户端**：调试按钮在客户端上，点击时通常有活跃客户端；如果服务端没有活跃客户端，窗口类事件会跳过。
 - **聊天/点击**：不写事件表，直接走执行/表现层；夜间打扰回复也改为同步，只有静音改排继续走日程。这个决定改变了旧日程方案，需要同步更新旧方案和实现。
 - **旧 `whisper` 循环**：若本次不迁，它仍是一个直接执行旁路；建议一并纳入。
-- **调试入口安全**：服务默认监听 `0.0.0.0`，debug 入口必须默认本机或令牌；否则局域网内任意设备都能触发宠物动作。
+- **调试入口安全**：服务默认监听 `0.0.0.0`，按后续要求 debug 入口已对本机/局域网开放且不使用令牌；局域网内能访问服务的设备都能触发宠物动作。这是用户明确选择，对外网暴露服务前应关闭 `debug.enabled` 或加网络层访问控制。
 - **模型技能**：模型可用于创建提醒/固定消息；不建议开放“随意开网页窗口”给模型，配置网页应由用户配置。
 
 ---
@@ -901,7 +901,7 @@ GET /api/state?client_id=...&visible=1&ready=1
 - 抽出统一 `ActionExecutor`，定时和即时路径共用同一份动作实现；
 - 先出迁移清单：哪些直接路径收口、哪些保持即时、哪些只是前端表现（尤其 `service.whisper()`、夜间 disturb、`/api/wallpapers/draw`）；
 - `event_occurrences` 迁移：新增 `origin` 列、回填、索引、ambient 部分唯一索引；
-- 新增 `request_event` 和 `POST /api/debug/events/request`（origin 由服务端写，默认本机/令牌）；
+- 新增 `request_event` 和 `POST /api/debug/events/request`（origin 由服务端写，不限制本机/不使用令牌）；
 - 新增服务端 ambient 链式调度；
 - 客户端 `/api/state` 上报 `visible` / `ready`，服务端保存状态；
 - 删除/停用前端旧执行定时器；

@@ -167,8 +167,6 @@
   },
   "debug": {
     "enabled": true,
-    "allow_remote": false,
-    "token": "",
     "max_pending": 20,
     "max_requests_per_minute": 30
   },

@@ -78,12 +78,6 @@ LOCAL_CONTENT_ROOTS = tuple(
 )
 
 
-def _is_local_request(request: Request) -> bool:
-    client = request.client
-    host = (client.host if client else "") or ""
-    return host in ("localhost", "::1") or host.startswith("127.")
-
-
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     _log_missing_animations()
@@ -210,17 +204,10 @@ async def get_schedule(
 
 @app.post("/api/debug/events/request")
 async def request_debug_event(
-    request: Request,
     payload: DebugEventRequest,
 ) -> dict:
     if not config.debug.enabled:
         raise HTTPException(status_code=403, detail="调试入口已关闭")
-    if not _is_local_request(request):
-        if not config.debug.allow_remote:
-            raise HTTPException(status_code=403, detail="调试入口只允许本机访问")
-        token = request.headers.get("x-debug-token") or ""
-        if not config.debug.token or token != config.debug.token:
-            raise HTTPException(status_code=403, detail="调试令牌无效")
     result = service.schedule.request_debug_event(
         kind=payload.kind,
         app_id=payload.app_id,

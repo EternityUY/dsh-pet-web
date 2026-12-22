@@ -2546,7 +2546,7 @@ function mountIframeWindow(app) {
 function mountMusicVisualizerWindow(app, source) {
   const visualizerUrl = new URL("/static/music-visualizer/index.html", window.location.origin);
   visualizerUrl.searchParams.set("src", source);
-  visualizerUrl.searchParams.set("v", "0.5.1.6");
+  visualizerUrl.searchParams.set("v", "0.5.1.7");
   const title = String(app.title || "音乐");
   visualizerUrl.searchParams.set("title", title);
   const frame = document.createElement("iframe");
@@ -2924,6 +2924,7 @@ function makeWallpaperLotteryCell(item) {
   frame.className = "wallpaper-lottery-frame";
   frame.setAttribute("sandbox", "allow-scripts");
   frame.setAttribute("referrerpolicy", "no-referrer");
+  frame.setAttribute("scrolling", "no");
   frame.setAttribute("aria-hidden", "true");
   frame.tabIndex = -1;
   cell.classList.add("is-loading");
@@ -2943,6 +2944,13 @@ function makeWallpaperLotteryCell(item) {
 
 function positionWallpaperLottery() {
   if (!els.wallpaperLottery || els.wallpaperLottery.hidden) return;
+  // 头顶窗口里由宿主负责排版；不能再套用独立抽奖卡片的 fixed 坐标，
+  // 否则残留的 left/top 会把内容推出可视区并触发宿主滚动条。
+  if (els.wallpaperLottery.closest(".head-window")) {
+    els.wallpaperLottery.style.removeProperty("left");
+    els.wallpaperLottery.style.removeProperty("top");
+    return;
+  }
   const pet = els.pet.getBoundingClientRect();
   const width = els.wallpaperLottery.offsetWidth || 260;
   const height = els.wallpaperLottery.offsetHeight || 140;

@@ -152,7 +152,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 - 模型日程工具默认开启，每天最多创建 `schedule.model_daily_create_limit` 条；`schedule.model_tools_enabled=false` 可关闭。
 - 查看日程：点击页面底部 `📒 日程`（在 `💬 对话记录` 右边）打开只读查看器，按昨日/今天/明天/后天切换。它直接读 `event_occurrences`，系统内部的夜间/静音/维护事件也会显示；`origin=ambient` 默认隐藏，debug 接口可加 `include_ambient=true` 查看。
 - 桌宠小本本：ambient 选中“翻日程”时由服务端事件打开头顶窗口，先翻今天再翻明天，自动滑一段停一下；鼠标悬停或手指按住会暂停，移开继续，翻完自动收起。日程为空时不会打开。
-- 调试：`🧪 调试` 打开调试面板，只请求服务端事件（origin=debug），默认 5 秒后由 Dispatcher 执行；可触发翻日程、随机动作、随机音乐/视频、换背景、打开指定/随机窗口、只刷新静态壁纸；连续点击会各自生成事件，受 pending 上限和频率限制。调试默认只允许本机访问，远程需开启 `debug.allow_remote` 并配置 `debug.token`。
+- 调试：`🧪 调试` 打开调试面板，只请求服务端事件（origin=debug），默认 5 秒后由 Dispatcher 执行；可触发翻日程、随机动作、随机音乐/视频、换背景、打开指定/随机窗口、只刷新静态壁纸；连续点击会各自生成事件，受 pending 上限和频率限制。调试入口不再限制本机，也不使用 token：局域网内能访问到服务的设备都可以打开调试面板并触发事件；不想开放时把 `debug.enabled` 设为 `false`。
 - 回归测试：`python -m unittest discover -s tests`；测试使用临时 SQLite，不会碰 `data/pet.db`。
 
 ## 壁纸池与头顶抽奖
@@ -304,7 +304,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 | `headwindow.auto_media` | 是否自动发现 `content/media/` 下的音乐/视频，默认 `true` |
 | `headwindow.apps` | 自定义头顶 App 列表，见下方说明 |
 | `headwindow.apps[].visualizer` | 音乐 App 是否使用频谱窗口，默认 `true`；`false` 保留普通 `<audio controls>` |
-| `debug.enabled` / `allow_remote` / `token` | 调试入口开关、是否允许远程、远程令牌（请求头 `x-debug-token`） |
+| `debug.enabled` / `max_pending` / `max_requests_per_minute` | 调试入口开关、pending 上限、每分钟频率上限；不再限制本机或使用远程令牌 |
 | `debug.max_pending` / `max_requests_per_minute` | 调试事件 pending 上限与频率限制 |
 | `pet.click_sound_enabled/volume` | 点击音效 |
 | `llm.model` | 默认 `deepseek-flash`；不要用 `deepseek-pro` |
@@ -387,6 +387,7 @@ Windows 第一次启动可能会弹防火墙提示，选择“允许访问”（
 - 支持自动发现的扩展名：音乐 `.mp3/.m4a/.aac/.ogg/.oga/.opus/.wav/.flac`，视频 `.mp4/.webm/.ogv/.mov/.m4v`。子目录也会扫描。
 - 调试面板的“打开头顶窗口”下拉框有“🎲 随机已启用窗口”，会按 `weight` 从已启用的自定义 App 里随机选一个游戏/视频/音乐；也可以直接指定某个 App。另有独立的“随机播放音乐”“随机播放视频”按钮，只从对应 `kind` 的已启用 App 里抽。
 - 调试面板使用正文无衬线字体，并按“日程与动作 / 音乐与视频 / 壁纸 / 头顶窗口”分组；底部快捷按钮也改为正文字体，人物自己的日程本/抽奖弹窗保持原来的装饰字体不变。
+- 换背景抽奖卡片在头顶窗口里使用自适应宽度，窗口位置由宿主统一计算，不再叠加独立弹窗的 `left/top`；动态壁纸预览 iframe 禁用滚动条，只显示缩略画面。
 - 音乐 App 现在默认用频谱窗口渲染（`visualizer: true`），隐藏 `<audio>` 和播放控件，只显示镜像 LED 频谱；需要普通播放器时把该 App 的 `visualizer` 设为 `false`。视频仍走普通播放器。
 - 频谱用本地打包的 `audioMotion-analyzer 4.5.4`，位于 `web/vendor/audioMotion-analyzer/`；频谱页面 `web/music-visualizer/` 和这个库是 **AGPL-3.0-or-later**，许可全文在该目录的 `LICENSE`，本项目其余自有代码继续使用 MIT。
 - 频谱没有播放进度条；浏览器自动播放被拦截时会在频谱中央显示一个极小的“点击播放”按钮。远程音频需要目标站点允许 CORS，否则会自动降级为普通播放器。

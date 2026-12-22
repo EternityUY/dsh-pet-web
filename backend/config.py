@@ -250,8 +250,6 @@ class HeadWindowConfig(BaseModel):
 
 class DebugConfig(BaseModel):
     enabled: bool = True
-    allow_remote: bool = False
-    token: str = ""
     max_pending: int = Field(20, ge=0, le=1000)
     max_requests_per_minute: int = Field(30, ge=0, le=10000)
 
